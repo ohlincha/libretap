@@ -65,7 +65,8 @@ QLabel* dot() {
 // Wrapped labels in a grid do not claim their height by themselves.
 void fitHeight(QLabel* l) {
     const int w = l->width() > 80 ? l->width() : 440;
-    l->setMinimumHeight(l->heightForWidth(w));
+    const int h = l->heightForWidth(w);   // -1 for a label without word wrap (or empty): nothing to claim
+    if (h >= 0) l->setMinimumHeight(h);
 }
 
 void setDot(QLabel* l, const char* state) {

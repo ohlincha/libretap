@@ -7,6 +7,8 @@
 #include <QJsonArray>
 #include <QSerialPort>
 
+#include <algorithm>
+
 #include "session.h"
 #include "util.h"
 
@@ -117,7 +119,11 @@ bool SerialTapSource::start(SessionWriter* writer, QString* error) {
     chunker_ = Chunker(c_.gapMs / 1000.0);
     bytes_[0] = bytes_[1] = 0;
     chunks_ = 0;
+    impossible_[0] = impossible_[1] = 0;
+    impossibleSaid_[0] = impossibleSaid_[1] = 0;
     if (!openLines(error)) return false;
+    lastIn_[0] = lastIn_[1] = wallNow();   // the input was cleared when the ports opened
+    budget_[0] = budget_[1] = 512;
     static const char* const names[2] = {"raw/a.bin", "raw/b.bin"};
     for (int d = 0; d < 2; ++d) {
         raw_[d].setFileName(w_->path(QLatin1String(names[d])));
@@ -134,8 +140,40 @@ bool SerialTapSource::start(SessionWriter* writer, QString* error) {
     return true;
 }
 
-void SerialTapSource::bytesIn(int dir, const QByteArray& data) {
-    if (!w_ || data.isEmpty()) return;
+void SerialTapSource::bytesIn(int dir, const QByteArray& in) {
+    if (!w_ || in.isEmpty()) return;
+    QByteArray data = in;
+    const double now = wallNow();
+    if (c_.line.baud > 0) {
+        // a running budget of what the wire can have carried (25 % extra for timing jitter), never more than a
+        // tty buffer (4 kB) plus one second of the line: bytes beyond it cannot have come over the line.  A burst
+        // after a quiet spell can still slip through up to that much; it is reported when the rest is set aside.
+        const double rate = 1.0 / c_.line.byteSeconds();
+        double& budget = budget_[dir];
+        budget = std::min(4096 + 1.25 * rate, budget + 1.25 * rate * std::max(0.0, now - lastIn_[dir]));
+        const int allowed = int(budget);
+        budget = std::max(0.0, budget - data.size());
+        if (data.size() > allowed) {
+            const QByteArray extra = data.mid(allowed);
+            data.truncate(allowed);
+            if (!quarantine_[dir].isOpen()) {
+                quarantine_[dir].setFileName(w_->path(QLatin1String(dir ? "raw/impossible_b.bin" : "raw/impossible_a.bin")));
+                quarantine_[dir].open(QIODevice::WriteOnly | QIODevice::Append);
+            }
+            quarantine_[dir].write(extra);
+            impossible_[dir] += extra.size();
+            if (now - impossibleSaid_[dir] > 5) {
+                impossibleSaid_[dir] = now;
+                emit recorded(w_->event(now, QStringLiteral("status"),
+                    {{QStringLiteral("text"), QStringLiteral("%1 bytes on the %2 side arrived faster than %3 baud can carry them: not "
+                                                              "real traffic (a driver or adapter fault), set aside in %4 and left out")
+                                                  .arg(extra.size()).arg(dir ? c_.nameB : c_.nameA).arg(c_.line.baud)
+                                                  .arg(dir ? QStringLiteral("raw/impossible_b.bin") : QStringLiteral("raw/impossible_a.bin"))}}));
+            }
+        }
+        lastIn_[dir] = now;
+        if (data.isEmpty()) return;
+    }
     raw_[dir].write(data);
     raw_[dir].flush();
     bytes_[dir] += data.size();
@@ -167,6 +205,12 @@ void SerialTapSource::stop() {
     }
     closeLines();
     for (QFile& f : raw_) f.close();
+    for (int d = 0; d < 2; ++d)
+        if (impossible_[d] && w_)
+            emit recorded(w_->event(wallNow(), QStringLiteral("status"),
+                {{QStringLiteral("text"), QStringLiteral("in all, %1 impossible bytes on the %2 side were left out (raw/impossible_%3.bin)")
+                                              .arg(impossible_[d]).arg(d ? c_.nameB : c_.nameA).arg(d ? QLatin1Char('b') : QLatin1Char('a'))}}));
+    for (QFile& f : quarantine_) f.close();
     w_ = nullptr;
 }
 

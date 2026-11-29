@@ -32,6 +32,8 @@ LibreTapCLI guess PORT [PORT]                baud rate, while the vendor softwar
 LibreTapCLI record [--a P --b P] [--baud N|auto] [--usb-pico PORT|auto] [--ethernet IFACE|auto [--instrument-ip IP]]
                    [--camera ID|auto|none] [--name NAME] [--seconds S]      headless recording
 LibreTapCLI status | start | mark "note" | sync | stop                      control the running recorder or window
+LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording live: new messages at once, repeats folded
+LibreTapCLI relabel REC --names A,B | --swap      fix the two sides' names afterwards (bytes untouched)
 LibreTapCLI import REC TICK_SESSION          add a Tick session and match the clocks
 LibreTapCLI import-usbpcap FILE --device VID:PID … [--hubs]               a USBPcap capture, chosen devices only
 LibreTapCLI camera [--id ID] [--json]        camera picture: readability of the screen's text, screen region, settings
@@ -65,12 +67,19 @@ LibreTapCLI decode REC --protocol FILE [--unexplained]   sentences, and the % of
 LibreTapCLI match A B [--save] | decode-usb DUMP | pcap FILE
 ```
 
+Integrity checks you will see: bytes arriving faster than the baud rate allows are not traffic (a driver or
+adapter fault) and are set aside in `raw/impossible_<a|b>.bin` with a status line; after `stop` (and in
+`exchanges`, `hints`, `export`) LibreTap says when the timing shows that line b is the asking (PC) side, and
+analyses it that way; `relabel --swap` fixes the names. A USB capture that is almost all errors at full speed
+means a low-speed device: record with `--usb-speed low`. `export --ai` works while recording continues.
+
 ## The workflow with the operator
 
 1. **Before**: ask what the instrument is, how it connects (RS-232, USB, Ethernet), what the vendor software is.
    `LibreTapCLI ports --json` to see what is plugged in. With a camera: `LibreTapCLI camera` until it says "Text
    readable" (`camera optimise`; ask the operator to move the camera closer or square to the screen if not). For RS-232, start `record --baud auto` before the instrument and the vendor software are switched on (the connect handshake happens once; a `guess` run first would swallow it), and check which adapter carries which side from the traffic (ttyUSB numbering follows the order the adapters are found, so the labels can come out reversed).
-2. **Record**: `LibreTapCLI record … &` (or the operator presses Record in the window). Ask the operator to change
+2. **Record**: `LibreTapCLI record … &` (or the operator presses Record in the window), then `LibreTapCLI tail`
+   in another terminal to see new messages as they come. Ask the operator to change
    **one setting at a time** in the vendor software. Before each change: `LibreTapCLI mark "integration time 1 s → 2 s"`
    (the operator can also press Mark / the space bar). Ask them to save the vendor software's result file for each
    measurement: known values to find in the bytes. With the USB sniffer: one capture per action (start, action, stop).

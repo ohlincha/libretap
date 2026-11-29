@@ -5,7 +5,9 @@
 #include <QDir>
 #include <algorithm>
 #include <QPainter>
+#include <QElapsedTimer>
 #include <QEventLoop>
+#include <QThread>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -40,6 +42,10 @@ namespace {
 
 const char* const kUsage = R"(LibreTapCLI — record what old vendor software says to its instrument.
 
+Start here: `ports`, then start `record` (with --baud auto for a serial tap) BEFORE the instrument and its software
+are switched on; the connect handshake happens once and is the most valuable part. Find the baud rate afterwards,
+not first (`guess` listens instead of recording). Then `mark` before every change, `tail` to watch it live.
+
   LibreTapCLI record [--a PORT --b PORT] [--baud N|auto] [--format 8N1] [--gap MS] [--names PC,INSTR]
                      [--camera ID|auto|none] [--every S] [--demo] [--out DIR] [--name NAME] [--note TEXT]
                      [--usb-pico PORT [--usb-speed full|low]] [--ethernet IFACE|auto [--instrument-ip IP]]
@@ -51,7 +57,11 @@ const char* const kUsage = R"(LibreTapCLI — record what old vendor software sa
   LibreTapCLI sync                           a manual clock sync (press Sync in Tick at the same moment)
   LibreTapCLI stop                           stop recording
   LibreTapCLI ports [--all]                  what is plugged in: serial adapters, cameras, in sentences
-  LibreTapCLI guess PORT [PORT]              find the baud rate while the link is busy
+  LibreTapCLI guess PORT [PORT] [--wait S]   find the baud rate while the link is busy (--wait: keep listening up
+                                             to S seconds until traffic comes); better: record with --baud auto
+  LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording as it grows: new messages as they arrive,
+                                             repeats folded into a count every 10 s (--all: every message)
+  LibreTapCLI relabel REC --names A,B | --swap   rename the serial tap's two sides (a, b) afterwards; bytes untouched
   LibreTapCLI sessions                       recordings in the workspace (~/LibreTap or $LIBRETAP_HOME)
   LibreTapCLI show REC [--hex] [--frames]    a recording as text (REC: folder, name, or "latest")
   LibreTapCLI match A B [--save]             clock offset and drift of session B against session A
@@ -95,6 +105,11 @@ void out(const QString& s) {
     std::fputs(s.toUtf8().constData(), stdout);
     std::fputc('\n', stdout);
     std::fflush(stdout);
+}
+
+void err_(const QString& s) {
+    std::fputs(s.toUtf8().constData(), stderr);
+    std::fputc('\n', stderr);
 }
 
 void outJson(const QJsonObject& o) { out(QString::fromUtf8(QJsonDocument(o).toJson(gJson ? QJsonDocument::Compact : QJsonDocument::Indented))); }
@@ -183,7 +198,9 @@ int cmdRecord(const QStringList& args) {
     if (!LineFormat::parse(p.value(QStringLiteral("format")), &tc.line)) return fail(QStringLiteral("frame format like 8N1 or 7E1 expected"), 2);
     if (p.isSet(QStringLiteral("names"))) {
         const QStringList n = p.value(QStringLiteral("names")).split(QLatin1Char(','));
-        if (n.size() != 2) return fail(QStringLiteral("--names PC,INSTR"), 2);
+        if (n.size() != 2 || n[0].trimmed().isEmpty() || n[1].trimmed().isEmpty())
+            return fail(QStringLiteral("--names takes the two sides' names separated by a comma, no space: --names PC,Instrument "
+                                       "(line a first). Got \"%1\".").arg(p.value(QStringLiteral("names"))), 2);
         tc.nameA = n[0], tc.nameB = n[1];
     }
     if (o.usb && o.pico.port == QLatin1String("auto")) {
@@ -292,6 +309,16 @@ int cmdRecord(const QStringList& args) {
                 .arg(s.value(QStringLiteral("bytes_a")).toInt()).arg(tc.nameA)
                 .arg(s.value(QStringLiteral("bytes_b")).toInt()).arg(tc.nameB)
                 .arg(s.value(QStringLiteral("marks")).toInt()).arg(s.value(QStringLiteral("stills")).toInt()).arg(rec.projectFolder()));
+        // do the names fit the traffic?  (which side asks, from the timing)
+        Project pr;
+        QString perr;
+        if (Project::load(rec.projectFolder(), &pr, &perr)) {
+            Timeline ptl;
+            ptl.build(pr);
+            QStringList notes;
+            messages(pr, ptl, &notes);
+            for (const QString& n : notes) out(QStringLiteral("note: %1").arg(n));
+        }
     }
     return 0;
 }
@@ -442,6 +469,7 @@ struct Rec {
     Project p;
     Timeline tl;
     std::vector<Msg> msgs;
+    QStringList sideNotes;
 };
 
 bool openRec(const QString& target, Rec* r, QString* err) {
@@ -452,7 +480,9 @@ bool openRec(const QString& target, Rec* r, QString* err) {
     }
     if (!Project::load(path, &r->p, err)) return false;
     r->tl.build(r->p);
-    r->msgs = messages(r->p, r->tl);
+    r->msgs = messages(r->p, r->tl, &r->sideNotes);
+    if (!gJson)
+        for (const QString& n : r->sideNotes) err_(QStringLiteral("note: %1").arg(n));
     return true;
 }
 
@@ -792,14 +822,23 @@ int cmdPorts(bool all) {
 int cmdGuess(const QStringList& args) {
     QStringList ports;
     double seconds = 2;
+    double wait = 0;
     for (int i = 0; i < args.size(); ++i) {
         if (args[i] == QLatin1String("--seconds") && i + 1 < args.size()) seconds = args[++i].toDouble();
+        else if (args[i] == QLatin1String("--wait") && i + 1 < args.size()) wait = args[++i].toDouble();
         else ports << args[i];
     }
-    if (ports.isEmpty()) return fail(QStringLiteral("guess PORT [PORT]"), 2);
-    const BaudGuess g = guessBaud(ports, seconds, [](int b) {
-        if (!gJson) std::fprintf(stderr, "listening at %d baud…\n", b);
-    });
+    if (ports.isEmpty()) return fail(QStringLiteral("guess PORT [PORT] [--wait SECONDS]"), 2);
+    QElapsedTimer waited;
+    waited.start();
+    BaudGuess g;
+    for (;;) {   // --wait: sweep again until something arrives
+        g = guessBaud(ports, seconds, [](int b) {
+            if (!gJson) std::fprintf(stderr, "listening at %d baud…\n", b);
+        });
+        if (g.baud || waited.elapsed() / 1000.0 >= wait || gStop) break;
+        if (!gJson) std::fprintf(stderr, "nothing yet; listening again (%.0f s left)\n", wait - waited.elapsed() / 1000.0);
+    }
     if (gJson) {
         QJsonObject o = g.toJson();
         o.insert(QStringLiteral("ok"), g.baud != 0);
@@ -1050,8 +1089,12 @@ int cmdShow(const QStringList& args) {
         const double rel = it.t - tl.start;
         if (e.kind == QLatin1String("mark") || e.kind == QLatin1String("sync"))
             out(QStringLiteral("--- %1 at %2  %3").arg(r.who.toLower(), clockText(rel), e.kind == QLatin1String("mark") ? r.text : QString()));
-        else
-            out(QStringLiteral("%1  %2  %3").arg(clockText(rel), 11).arg(r.who, -24).arg(r.text));
+        else {
+            QString text = r.text;
+            if (text.size() > 300)   // a start-up backlog or a burst: one line, not a megabyte
+                text = text.left(300) + QStringLiteral(" … (%1 bytes in this piece; --hex or --json shows all)").arg(e.bytes().size());
+            out(QStringLiteral("%1  %2  %3").arg(clockText(rel), 11).arg(r.who, -24).arg(text));
+        }
         if (hex && !r.hex.isEmpty()) out(QStringLiteral("%1%2").arg(QString(39, QLatin1Char(' ')), r.hex));
     }
     for (const Picture& pic : tl.pictures) {
@@ -1082,6 +1125,129 @@ void printMatch(const MatchResult& m) {
         out(QStringLiteral("offset %1 s, drift %2 ppm, %3 of %4 pieces, residual %5 ms, confidence %6%, read lag %7 ms")
                 .arg(m.offset, 0, 'f', 4).arg(m.drift * 1e6, 0, 'f', 2).arg(m.matches).arg(m.probes)
                 .arg(m.residual * 1000, 0, 'f', 2).arg(int(m.confidence * 100)).arg(m.readLag * 1000, 0, 'f', 1));
+}
+
+// rename the serial tap's sides afterwards (labels only: raw bytes and a/b directions stay)
+int cmdRelabel(const QStringList& args) {
+    QString target, names;
+    bool swap = false;
+    for (int i = 0; i < args.size(); ++i) {
+        if (args[i] == QLatin1String("--swap")) swap = true;
+        else if (args[i] == QLatin1String("--names") && i + 1 < args.size()) names = args[++i];
+        else target = args[i];
+    }
+    const QStringList n = names.split(QLatin1Char(','));
+    if (swap == !names.isEmpty() || (!swap && (n.size() != 2 || n[0].trimmed().isEmpty() || n[1].trimmed().isEmpty())))
+        return fail(QStringLiteral("relabel REC --names A,B (line a first, comma, no space) or relabel REC --swap"), 2);
+    const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
+    if (path.isEmpty()) return fail(QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target));
+    Project p;
+    QString err;
+    if (!Project::load(path, &p, &err)) return fail(err);
+    int changed = 0;
+    for (const ProjectSession& ps : p.sessions) {
+        QFile f(QDir(ps.session.folder).filePath(QStringLiteral("session.json")));
+        if (!f.open(QIODevice::ReadOnly)) continue;
+        QJsonObject meta = QJsonDocument::fromJson(f.readAll()).object();
+        f.close();
+        QJsonArray srcs = meta.value(QStringLiteral("sources")).toArray();
+        bool any = false;
+        for (int i = 0; i < srcs.size(); ++i) {
+            QJsonObject src = srcs[i].toObject();
+            if (!src.contains(QStringLiteral("names"))) continue;
+            QJsonObject nm = src.value(QStringLiteral("names")).toObject();
+            const QString a = nm.value(QStringLiteral("a")).toString(QStringLiteral("PC")), b = nm.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
+            nm.insert(QStringLiteral("a"), swap ? b : n[0].trimmed());
+            nm.insert(QStringLiteral("b"), swap ? a : n[1].trimmed());
+            src.insert(QStringLiteral("names"), nm);
+            srcs[i] = src;
+            any = true;
+            out(QStringLiteral("%1: line a \"%2\" → \"%3\", line b \"%4\" → \"%5\"").arg(ps.session.name(), a, nm.value(QStringLiteral("a")).toString(), b,
+                                                                                       nm.value(QStringLiteral("b")).toString()));
+        }
+        if (!any) continue;
+        meta.insert(QStringLiteral("sources"), srcs);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return fail(QStringLiteral("cannot write %1").arg(f.fileName()));
+        f.write(QJsonDocument(meta).toJson(QJsonDocument::Indented));
+        ++changed;
+    }
+    if (!changed) return fail(QStringLiteral("no serial tap in %1: nothing to rename").arg(path));
+    return 0;
+}
+
+// follow a recording as it grows: new messages at once, known ones folded into counts
+int cmdTail(const QStringList& args) {
+    QString target;
+    int sinceMark = -1;
+    bool all = false;
+    for (int i = 0; i < args.size(); ++i) {
+        if (args[i] == QLatin1String("--all")) all = true;
+        else if (args[i] == QLatin1String("--since-mark") && i + 1 < args.size()) sinceMark = args[++i].toInt();
+        else target = args[i];
+    }
+    const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
+    if (path.isEmpty()) return fail(QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target));
+    std::signal(SIGINT, onSignal);
+    std::signal(SIGTERM, onSignal);
+    size_t shown = 0;
+    bool first = true;
+    std::map<QString, int> seen, folded;
+    QElapsedTimer lastFold;
+    lastFold.start();
+    if (!gJson) err_(QStringLiteral("following %1 (Ctrl-C to stop)").arg(path));
+    while (!gStop) {
+        Project p;
+        QString err;
+        if (Project::load(path, &p, &err)) {
+            Timeline tl;
+            tl.build(p);
+            size_t from = shown;
+            if (first) {   // where to begin: the given mark, or now
+                from = tl.rows.size();
+                if (sinceMark >= 0)
+                    for (size_t i = 0; i < tl.rows.size(); ++i) {
+                        const Event& e = tl.event(p, tl.rows[i]);
+                        if (e.kind == QLatin1String("mark") && e.o.value(QStringLiteral("n")).toInt() >= sinceMark) { from = i; break; }
+                    }
+                first = false;
+            }
+            for (size_t i = from; i < tl.rows.size(); ++i) {
+                const TItem& it = tl.rows[i];
+                const RowText r = describe(p, it);
+                const Event& e = tl.event(p, it);
+                const double rel = it.t - tl.start;
+                QString text = r.text.size() > 300 ? r.text.left(300) + QStringLiteral(" … (%1 bytes)").arg(e.bytes().size()) : r.text;
+                const bool data = e.kind == QLatin1String("data") || e.kind == QLatin1String("usb");
+                const QString key = r.who + QLatin1Char('\t') + r.text;
+                if (data && !all && seen[key]++) {
+                    ++folded[r.who + QStringLiteral(" \"") + text.left(60) + QLatin1Char('"')];
+                    continue;
+                }
+                if (gJson)
+                    outJson({{QStringLiteral("rel"), rel}, {QStringLiteral("kind"), e.kind}, {QStringLiteral("who"), r.who}, {QStringLiteral("text"), r.text},
+                             {QStringLiteral("hex"), e.o.value(QStringLiteral("hex"))}});
+                else if (e.kind == QLatin1String("mark") || e.kind == QLatin1String("sync"))
+                    out(QStringLiteral("--- %1 at %2  %3").arg(r.who.toLower(), clockText(rel), e.kind == QLatin1String("mark") ? r.text : QString()));
+                else
+                    out(QStringLiteral("%1  %2  %3").arg(clockText(rel), 11).arg(r.who, -24).arg(text));
+            }
+            shown = tl.rows.size();
+        }
+        if (!folded.empty() && lastFold.elapsed() > 10000) {
+            std::vector<std::pair<int, QString>> v;
+            int total = 0;
+            for (const auto& [k, c] : folded) v.emplace_back(c, k), total += c;
+            std::sort(v.rbegin(), v.rend());
+            QStringList l;
+            for (size_t i = 0; i < v.size() && i < 4; ++i) l << QStringLiteral("%1 ×%2").arg(v[i].second).arg(v[i].first);
+            if (v.size() > 4) l << QStringLiteral("%1 other kinds").arg(v.size() - 4);
+            if (!gJson) out(QStringLiteral("            (%1 repeats of known messages: %2)").arg(total).arg(l.join(QStringLiteral(", "))));
+            folded.clear();
+            lastFold.restart();
+        }
+        for (int i = 0; i < 10 && !gStop; ++i) QThread::msleep(100);
+    }
+    return 0;
 }
 
 int cmdMatch(const QStringList& args) {
@@ -1182,6 +1348,8 @@ int main(int argc, char** argv) {
     if (cmd == QLatin1String("camera")) return cmdCamera(raw);
     if (cmd == QLatin1String("show")) return cmdShow(raw);
     if (cmd == QLatin1String("match")) return cmdMatch(raw);
+    if (cmd == QLatin1String("relabel")) return cmdRelabel(raw);
+    if (cmd == QLatin1String("tail")) return cmdTail(raw);
     if (cmd == QLatin1String("import")) return cmdImport(raw);
     if (cmd == QLatin1String("decode-usb")) return cmdDecodeUsb(raw);
     if (cmd == QLatin1String("pcap")) return cmdPcap(raw);

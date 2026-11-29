@@ -1,18 +1,29 @@
 # Is it safe to run Tick on my instrument PC?
 
-Short answer: **recording the screen is very low risk**; **listening to the vendor program** ("Start a program...")
-puts a small piece of Tick inside that program, which is a real (small) risk. This page says exactly what Tick
-does, what can go wrong and what you do then. It describes Tick 0.5.0. Everything marked *tested* was tested
-under Wine (a Windows compatibility layer on Linux) set to behave like Windows 2000/XP/7, with a test program and a
-pretend instrument; **Tick has not yet run on a real Windows PC or next to a real instrument.**
+Short answer: **recording the screen is very low risk**; **listening to the vendor program** ("Start a program...",
+"Pick window") puts a small piece of Tick inside that program, which is a real risk. This page says exactly what
+Tick does, what can go wrong and what you do then. It describes Tick 0.6.1.
+
+**On its first run next to a real instrument (2026-11-29, Windows 7, PerkinElmer software for a Lambda 750), the
+listener went wrong:** started from Tick 0.5.1, the vendor program could not acquire, and nothing was recorded;
+attached to the running program, nothing was recorded either. Closing the program and starting it normally made it
+work again. Two causes were found and fixed in Tick 0.6.0 (the wrong listener was loaded into a 64-bit .NET program;
+.NET's serial calls were invisible to the old listener), tested under Wine with a program that behaves the same way,
+but **Tick 0.6 has not yet been retried on that PC**. Everything else marked *tested* below was tested under Wine (a
+Windows compatibility layer on Linux) set to behave like Windows 2000/XP/7, with test programs and a pretend
+instrument.
 
 ## Which way to use it
 
-- **Tick.exe is the normal choice.** If IT rules or the antivirus do not accept a program that loads a DLL into
-  another program, use **TickEyes.exe** instead: the same program without the listener (no DLL inside, no
-  "Start a program...", no attaching). It only takes screenshots and notes marks and syncs, which is very low risk.
-- **To record the ports, use "Start a program...".** Tick starts the vendor program itself (from its shortcut,
-  with the shortcut's arguments and folder) and records the ports from the start.
+- **For the screen only, use TickEyes.exe.** It is Tick without the listener: no DLL inside, no "Start a program...",
+  no attaching, nothing loaded into any other program. It takes screenshots and notes marks and syncs, so it cannot
+  disturb the vendor program the way the listener did. This is the safe default.
+- **To record the serial traffic, prefer a serial tap** (a cable on the laptop that only listens: LibreTap's guide
+  *Serial tap: build guide*). It needs nothing on the instrument PC at all.
+- **Tick.exe's "Start a program..." is the deliberate choice** when the port traffic must come from the PC itself
+  (no tap possible, USB or network inside the PC). Use it when a failed measurement would not matter, and check that
+  the vendor program still measures before relying on it. If it does not, close the program, start it normally
+  without Tick, and use TickEyes plus a tap.
 - **If the program is already running**, Tick asks first, then closes it the way its own close button does (it
   never forces it to end) and starts it again. Save your work in it before answering Yes. If it does not close
   (e.g. it asks a question), Tick waits; close it yourself. Tick only ever offers to restart the program you
@@ -25,8 +36,8 @@ pretend instrument; **Tick has not yet run on a real Windows PC or next to a rea
 
 - **Nothing is installed.** No setup, no driver, no service, nothing starts with Windows, no registry entries
   written by Tick.
-- Tick writes only into **its session folder**: `TickSessions\` next to `Tick.exe` (if that is not writable:
-  `Documents\TickSessions`, and as a last resort the TEMP folder; the window always shows which). Plus one file,
+- Tick writes only into **its session folder**: `TickSessions\` next to `Tick.exe`. If it cannot write there, it
+  says so and asks you to choose a folder; it never saves anywhere else on its own. Plus one file,
   `Tick.ini` next to `Tick.exe`, and only when you press OK in *Settings...*. Tick reads (never changes) the Start
 menu, the Desktop and the list of installed programs to show *Start a program...*.
 - With *Start a program...*, Tick also writes `TickHook.dll` (its listener) into the session folder's `tick\`

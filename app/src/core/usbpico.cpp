@@ -530,7 +530,14 @@ QStringList UsbDecoder::summary() const {
     for (const UsbEvent& e : events)
         if (!e.control && e.ep > 0) tot[{e.addr, e.ep, e.dir}] += int(e.data.size());
     for (const auto& [k, n] : tot) out << QStringLiteral("data: device %1 ep %2 %3: %4 bytes").arg(std::get<0>(k)).arg(std::get<1>(k)).arg(std::get<2>(k)).arg(n);
-    if (errors) out << QStringLiteral("%1 capture errors (wrong speed setting, or a poor splice?)").arg(errors);
+    int transfers = 0;   // real ones: bus resets and keep-alives do not count
+    for (const UsbEvent& e : events)
+        if (e.control || !e.data.isEmpty()) ++transfers;
+    if (errors && defaultMaxp_ == 64 && errors > 10 * transfers)
+        out << QStringLiteral("%1 capture errors and almost nothing decoded at full speed: the device is probably a low-speed one "
+                              "(mice, keyboards, some HID instruments). Record again at low speed (LibreTapCLI record … --usb-speed low).")
+                   .arg(errors);
+    else if (errors) out << QStringLiteral("%1 capture errors (wrong speed setting, or a poor splice?)").arg(errors);
     if (!any) out << QStringLiteral("no enumeration captured: unplug and replug the instrument while capturing to see what it is");
     return out;
 }

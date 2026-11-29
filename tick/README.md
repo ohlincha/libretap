@@ -19,9 +19,11 @@ It is one small file, `Tick.exe` (about 115 kB), for Windows 2000, XP, Vista, 7,
 for 32- and 64-bit vendor programs); Windows 95/98/ME and NT 4 are best effort. Nothing to install. Read
 [SAFETY.md](SAFETY.md) before using it next to an instrument.
 
-**Which file?** Use `Tick.exe`. Use `TickEyes.exe` (about 50 kB, "eyes only") only if the PC's IT rules or
-antivirus do not accept Tick: it is the same program without the listener inside (no "Start a program...", no DLL
-at all), so it watches the screen and records marks and syncs, but does not listen to the ports.
+**Which file?** For the screen, use `TickEyes.exe` (about 50 kB, "eyes only"): Tick without the listener (no
+"Start a program...", no DLL at all), so it cannot disturb the vendor program. Capture serial traffic with a serial
+tap on the laptop. Use `Tick.exe` and *Start a program...* only when the traffic must be recorded on the PC itself,
+and when a disturbed measurement would not matter: on its first real run the listener stopped the vendor program
+from acquiring (see [SAFETY.md](SAFETY.md)).
 
 ## Use
 

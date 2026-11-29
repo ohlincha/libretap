@@ -33,7 +33,10 @@ struct Msg {
 
 bool looksText(const QByteArray& b);
 QString familyKey(const QByteArray& b);   // "MEAS?", "SET INT", "IO L", "0x80 (16 bytes)"
-std::vector<Msg> messages(const Project& p, const Timeline& tl);
+// Roles follow the recording's sides (a = PC); where the timing says the other side asks the questions
+// (its messages are answered quickly, the other side's are followed by a pause), the roles of that link are
+// swapped and a sentence saying so goes to *notes.
+std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* notes = nullptr);
 
 struct ExchangeGroup {
     QString link, family;

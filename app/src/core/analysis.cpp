@@ -61,7 +61,38 @@ QString linkOf(const Session& s, const Event& e) {
 }
 }  // namespace
 
-std::vector<Msg> messages(const Project& p, const Timeline& tl) {
+namespace {
+// Which side asks?  In request/response traffic the asking side's messages are followed quickly by the other
+// side's answer, while an answer is followed by a pause until the next question (a polling interval).
+void detectSides(std::vector<Msg>& msgs, QStringList* notes) {
+    std::map<QString, std::vector<Msg*>> byLink;
+    for (Msg& m : msgs)
+        if (!m.control) byLink[m.link].push_back(&m);
+    for (auto& [link, list] : byLink) {
+        std::vector<double> after[2];
+        for (size_t i = 0; i + 1 < list.size(); ++i)
+            if (list[i]->role != list[i + 1]->role) after[list[i]->role].push_back(list[i + 1]->t - list[i]->t);
+        if (after[0].size() < 20 || after[1].size() < 20) continue;
+        auto median = [](std::vector<double>& v) {
+            std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+            return v[v.size() / 2];
+        };
+        const double m0 = median(after[0]), m1 = median(after[1]);
+        if (!(m0 > 3 * m1 && m0 > 0.02)) continue;   // side a is answered slowly: side b asks
+        for (Msg* m : list) {
+            m->role = 1 - m->role;
+            m->family = m->link + (m->role ? QStringLiteral(" ← ") : QStringLiteral(" → ")) + familyKey(m->bytes);
+        }
+        if (notes)
+            *notes << QStringLiteral("%1: line b asks and line a answers (b's messages are answered after %2 ms, a's are "
+                                     "followed by %3 ms of quiet), so b is the PC side; analysed that way. To fix the "
+                                     "names: LibreTapCLI relabel REC --swap")
+                          .arg(link).arg(m1 * 1000, 0, 'f', 0).arg(m0 * 1000, 0, 'f', 0);
+    }
+}
+}  // namespace
+
+std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* notes) {
     std::vector<Msg> out;
     for (const TItem& it : tl.rows) {
         const Event& e = tl.event(p, it);
@@ -92,6 +123,7 @@ std::vector<Msg> messages(const Project& p, const Timeline& tl) {
         }
         out.push_back(std::move(m));
     }
+    detectSides(out, notes);
     return out;
 }
 
@@ -103,9 +135,18 @@ QString ExchangeGroup::sentence() const {
     if (answers.empty()) return s + QStringLiteral(", never answered");
     if (answers.size() == 1)
         s += QStringLiteral(", answer %1\"%2\"").arg(count > 1 ? QStringLiteral("unchanged ") : QString(), textView(answers[0].first, 60));
-    else
+    else {
         s += QStringLiteral(", %1 different answers (changed %2 times), last \"%3\"").arg(answers.size()).arg(changes)
                  .arg(textView(answers.back().first, 60));
+        // the answers themselves, most frequent first (a status poll's states are the interesting part)
+        auto sorted = answers;
+        std::stable_sort(sorted.begin(), sorted.end(), [](const auto& x, const auto& y) { return x.second > y.second; });
+        QStringList list;
+        for (size_t i = 0; i < sorted.size() && i < 12; ++i)
+            list << QStringLiteral("\"%1\" ×%2").arg(textView(sorted[i].first, 50)).arg(sorted[i].second);
+        if (sorted.size() > 12) list << QStringLiteral("… %1 more").arg(sorted.size() - 12);
+        s += QStringLiteral("; answers: ") + list.join(QStringLiteral(", "));
+    }
     s += QStringLiteral(", after %1 ms").arg(latency * 1000, 0, 'f', 0);
     if (unanswered) s += QStringLiteral(", %1 unanswered").arg(unanswered);
     return s;
@@ -578,7 +619,8 @@ bool exportForAi(const Project& p, const QString& dir, QString* index, QString* 
     }
     Timeline tl;
     tl.build(p);
-    const auto msgs = messages(p, tl);
+    QStringList sideNotes;
+    const auto msgs = messages(p, tl, &sideNotes);
     auto write = [&](const QString& name, const QStringList& lines) {
         QFile f(QDir(dir).filePath(name));
         if (f.open(QIODevice::WriteOnly | QIODevice::Text)) f.write((lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8());
@@ -607,6 +649,11 @@ bool exportForAi(const Project& p, const QString& dir, QString* index, QString* 
         QStringList src;
         for (const QJsonValue& v : s.session.sources()) src << v.toObject().value(QStringLiteral("label")).toString();
         md << QStringLiteral("- %1 (%2): %3; clock: %4").arg(s.session.name(), s.session.recorder(), src.join(QStringLiteral(", ")), s.how);
+    }
+    if (!sideNotes.isEmpty()) {
+        md << QString() << QStringLiteral("**Sides:** the names of the two lines look reversed; traffic.txt keeps the "
+                                          "recorded names, exchanges and hints use the corrected roles:") << QString();
+        for (const QString& n : sideNotes) md << QStringLiteral("- ") + n;
     }
     md << QString() << QStringLiteral("## Files") << QString()
        << QStringLiteral("- `traffic.txt`: every message in time order (who → whom, text, hex)")

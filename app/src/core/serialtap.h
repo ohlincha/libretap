@@ -66,6 +66,12 @@ private:
     QTimer poll_;
     qint64 bytes_[2] = {0, 0};
     int chunks_ = 0;
+    // bytes that arrive faster than the line can carry them (a driver or adapter fault: e.g. one line repeated
+    // 74 000 times when a PL2303 port was reopened) are set aside in raw/impossible_<a|b>.bin, not recorded
+    double lastIn_[2] = {0, 0}, budget_[2] = {0, 0};
+    qint64 impossible_[2] = {0, 0};
+    double impossibleSaid_[2] = {0, 0};
+    QFile quarantine_[2];
 };
 
 // FTDI adapters hold received bytes up to 16 ms by default, which blurs the timing between the two lines. Returns
