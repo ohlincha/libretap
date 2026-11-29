@@ -452,6 +452,23 @@ static BOOL CALLBACK close_windows(HWND w, LPARAM l)
     return TRUE;
 }
 
+/* Tick listens to one program at a time; Stop only pauses recording, so offer to let go of the old one */
+static int release_listener(void)
+{
+    sbuf b;
+    int r;
+    if (!listener_running()) return 1;
+    sb_init(&b, 400);
+    sb_str(&b, "Tick is still listening to ");
+    sb_str(&b, listener_program());
+    sb_str(&b, ".\n\nStop listening to it? It keeps running normally.");
+    r = MessageBoxA(g_hwnd, b.p ? b.p : "Stop listening to the program?", "Tick", MB_YESNO | MB_ICONQUESTION);
+    sb_free(&b);
+    if (r != IDYES) return 0;
+    listener_detach_all();
+    return !listener_running();
+}
+
 /* a running program: restart it under Tick (or, NT, listen without restarting) */
 static void choose_running(DWORD pid, const char *exe)
 {
@@ -459,10 +476,7 @@ static void choose_running(DWORD pid, const char *exe)
     prog_entry e;
     sbuf b;
     int r;
-    if (listener_running()) {
-        MessageBoxA(g_hwnd, "Tick is already listening to a program.", "Tick", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
+    if (!release_listener()) return;
     if (!ents) build_list();
     sc = shortcut_for(exe);
     memset(&e, 0, sizeof e);
@@ -565,10 +579,7 @@ void programs_open_file(const char *path)
     char err[300];
     int i;
     memset(&e, 0, sizeof e);
-    if (listener_running()) {
-        MessageBoxA(g_hwnd, "Tick is already listening to a program.", "Tick", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
+    if (!release_listener()) return;
     if (ends_with(path, ".lnk")) {
         if (!read_shortcut(path, &e, err, sizeof err)) { MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR); return; }
     } else if (ends_with(path, ".exe")) {
@@ -682,10 +693,7 @@ static INT_PTR CALLBACK programs_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
 void programs_dialog(HINSTANCE hi)
 {
     HCURSOR old;
-    if (listener_running()) {
-        MessageBoxA(g_hwnd, "Tick is already listening to a program.", "Tick", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
+    if (!release_listener()) return;
     old = SetCursor(LoadCursorA(0, (LPCSTR)IDC_WAIT));
     build_list();
     SetCursor(old);

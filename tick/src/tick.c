@@ -158,6 +158,8 @@ static void update_buttons(void)
 }
 
 static int start_recording(void);
+static int has_prefix_i(const char *s, const char *pre);
+static int warned_folder;
 int tick_start_recording(void) { return start_recording(); }
 
 static int start_recording(void)
@@ -167,6 +169,18 @@ static int start_recording(void)
     if (!session_start(err, sizeof err)) {
         MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
         return 0;
+    }
+    if (!g_cfg.dir[0] && !has_prefix_i(session_dir(), g_exe_dir) && !warned_folder) {
+        sbuf b;
+        warned_folder = 1;
+        sb_init(&b, 3 * MAX_PATH);
+        sb_str(&b, "Tick cannot write next to Tick.exe (");
+        sb_str(&b, g_exe_dir);
+        sb_str(&b, "): write-protected USB stick or read-only folder?\n\nThis recording goes to:\n");
+        sb_str(&b, session_dir());
+        sb_str(&b, "\n\nCopy that folder to the USB stick afterwards.");
+        MessageBoxA(g_hwnd, b.p ? b.p : "Recording into another folder.", "Tick", MB_OK | MB_ICONWARNING);
+        sb_free(&b);
     }
     rec_start_tick = GetTickCount();
     capture_start();
@@ -656,6 +670,51 @@ static void handle_cmdline(void)
     }
 }
 
+/* started from inside a zip (Explorer runs a temporary copy) or from the temp folder? */
+static int lower_has(const char *s, const char *sub)
+{
+    int i, j;
+    for (i = 0; s[i]; i++) {
+        for (j = 0; sub[j]; j++) {
+            char c = s[i + j];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            if (c != sub[j]) break;
+        }
+        if (!sub[j]) return 1;
+    }
+    return 0;
+}
+
+static int has_prefix_i(const char *s, const char *pre)
+{
+    char t[MAX_PATH];
+    int n = lstrlenA(pre);
+    if (n <= 3 || n >= MAX_PATH || lstrlenA(s) < n) return 0;
+    copy_str(t, s, (u32)n + 1);
+    return !lstrcmpiA(t, pre);
+}
+
+static int running_from_temp(void)
+{
+    typedef DWORD (WINAPI *GLPN)(LPCSTR, LPSTR, DWORD);
+    char t[MAX_PATH], l[MAX_PATH];
+    GLPN glpn;
+    if (lower_has(g_exe_dir, ".zip\\")) return 1;
+    if (!GetTempPathA(MAX_PATH, t)) return 0;
+    if (has_prefix_i(g_exe_dir, t)) return 1;
+    glpn = (GLPN)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetLongPathNameA");
+    return glpn && glpn(t, l, MAX_PATH) && has_prefix_i(g_exe_dir, l);
+}
+
+static void warn_if_temp(void)
+{
+    if (!running_from_temp()) return;
+    MessageBoxA(g_hwnd, "Tick is running from a temporary copy (inside a zip file, or from the temp folder). "
+                "Its recordings would be saved there, not on the USB stick, and Windows may delete them.\n\n"
+                "Close Tick, unzip it first (right-click the zip, Extract All...) onto the USB stick, and start "
+                "Tick.exe from there.", "Tick", MB_OK | MB_ICONWARNING);
+}
+
 /* ---------------- entry point (no C runtime) ---------------- */
 
 void __stdcall TickMain(void)
@@ -705,9 +764,9 @@ void __stdcall TickMain(void)
     }
     CreateWindowExA(g_cfg.topmost ? WS_EX_TOPMOST : 0, "TickRecorder",
 #ifdef TICK_SCREEN_ONLY
-                    "TickEyes - LibreTap screen recorder (eyes only)",
+                    TICK_NAME " - LibreTap screen recorder (eyes only)",
 #else
-                    "Tick - LibreTap recorder",
+                    TICK_NAME " - LibreTap recorder",
 #endif
                     style,
                     wa.right - (r.right - r.left) - 8, wa.bottom - (r.bottom - r.top) - 8,
@@ -716,6 +775,7 @@ void __stdcall TickMain(void)
     ShowWindow(g_hwnd, SW_SHOWNORMAL);
     UpdateWindow(g_hwnd);
     SetFocus(h_note);
+    warn_if_temp();
     handle_cmdline();
 
     while (GetMessageA(&msg, 0, 0, 0) > 0) {

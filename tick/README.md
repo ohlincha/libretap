@@ -30,7 +30,7 @@ at all), so it watches the screen and records marks and syncs, but does not list
    your laptop: *Copy Tick to a USB stick…*.
 2. Press **Start**. The window shows the folder it records into: `TickSessions\` next to `Tick.exe` (if that
    folder cannot be written: `Documents\TickSessions`, then the TEMP folder).
-3. **Recommended:** press **Start a program...** and choose the program that talks to the instrument: from the
+3. **Optional, experimental:** press **Start a program...** and choose the program that talks to the instrument: from the
    list (programs running now, Start menu and Desktop shortcuts, installed programs), with **Browse...** (a
    program or a shortcut), or with **Pick window** (click its window). A program or shortcut can also be dropped
    onto Tick's window. Tick starts it with the shortcut's arguments and *Start in* folder and records its ports
@@ -219,7 +219,13 @@ pseudo-terminal mapped to COM1 (open, settings, timeouts, DTR, purge, writes, re
 program listened to through TickHelper64/TickHook64; TickEyes.exe; program-windows-only capture with a 64-bit
 notepad (Tick's own window, deliberately not masked, came out black).
 
-**Not tested on real Windows or real hardware yet**: no run on an actual Windows 2000/XP/7/10/11 PC, none on
+**First run on a real instrument PC (2026-11-29), serial: failed.** Started from Tick, the vendor program could not
+acquire, and nothing was recorded; attached to the running program, nothing was recorded either. The cause is
+not known yet. Until it is fixed, do not use *Start a program...* or *Pick window* on an instrument that matters:
+record the screen only (Start without a program) and capture serial traffic with the serial tap. In the same run
+Stop kept Tick attached, so a new program was refused ("already listening"); Tick now offers to stop listening.
+
+**Otherwise not tested on real Windows or real hardware yet**: no run on an actual Windows 2000/XP/7/10/11 PC, none on
 Windows 95/98 (the 9x injection path is written but has never run), not with a real vendor program, not on a
 Pentium II. Wine's serial driver and window manager differ from Windows (e.g. DTR changes fail on a pty; no
 always-on-top without a window manager). Not tested at all: *Pick the program's window...* and *Listen to a
