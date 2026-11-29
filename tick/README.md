@@ -239,13 +239,13 @@ notepad (Tick's own window, deliberately not masked, came out black).
 
 **First run on a real instrument PC (2026-11-29, Windows 7, PerkinElmer software for a Lambda 750), serial:
 failed.** Started from Tick, the vendor program could not acquire, and nothing was recorded; attached to the
-running program, nothing was recorded either. Two causes found and fixed in Tick 0.6 (not yet retried on that
+running program, nothing was recorded either. Two causes found and fixed in Tick 0.6.0 (not yet retried on that
 PC): (1) an "Any CPU" .NET program has a 32-bit file but runs 64-bit on 64-bit Windows; Tick chose its listener
 from the file and loaded the 32-bit one, redirecting the program's first thread into it; now it asks the started
 process. (2) Import-table hooks cannot see .NET's serial calls (bound once by P/Invoke) or reads finished
 through a completion port; now recorded at the system-call level. Tested under Wine with a test program that does
 exactly that (`tests/wine-test-dotnet.sh`, 32 and 64 bit, attached and started): Tick 0.5.1 recorded nothing
-attached and no reads when started; Tick 0.6 records both directions in all four cases. Still possible on that
+attached and no reads when started; Tick 0.6.0 records both directions in all four cases. Still possible on that
 PC: the instrument link runs in another program than the one chosen (a helper or service). Until Tick has been
 retried there, keep using the serial tap for the traffic. In the same run Stop kept Tick attached, so a new
 program was refused ("already listening"); Tick now offers to stop listening.
