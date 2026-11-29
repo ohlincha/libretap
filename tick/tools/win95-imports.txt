@@ -187,3 +187,5 @@ user32.dll SetForegroundWindow
 user32.dll SetCursor
 user32.dll GetAsyncKeyState
 user32.dll WindowFromPoint
+kernel32.dll FlushInstructionCache
+kernel32.dll IsBadWritePtr

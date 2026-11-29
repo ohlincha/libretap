@@ -691,6 +691,9 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
     }
     sb_free(&cmd);
     hproc = pi.hProcess;
+    /* an "Any CPU" .NET program has a 32-bit file but runs as a 64-bit process on
+     * 64-bit Windows: ask the process, not the file */
+    if (!x64 && wow64(GetCurrentProcess()) == 1 && wow64(pi.hProcess) == 0) x64 = 1;
     if (x64) {
         sbuf a;
         int ok;

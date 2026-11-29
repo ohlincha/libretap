@@ -196,6 +196,7 @@ int session_start(char *err, u32 errcap)
         cat_str(base, "TickSessions", TICK_PATH);
         ok = try_root(base);
     }
+#ifndef _WIN32       /* Windows: Tick asks instead (tick.c); Linux: home, then the temp folder */
     if (!ok && p_documents(base, TICK_PATH)) {
         cat_str(base, PSEP "TickSessions", TICK_PATH);
         ok = try_root(base);
@@ -205,9 +206,10 @@ int session_start(char *err, u32 errcap)
         cat_str(base, "TickSessions", TICK_PATH);
         ok = try_root(base);
     }
+#endif
     if (!ok) {
         unlock();
-        copy_str(err, "Could not create a session folder (next to Tick, in Documents/home or in the temp folder).", errcap);
+        copy_str(err, "Could not create a session folder.", errcap);
         return 0;
     }
     session_mkdir("frames");

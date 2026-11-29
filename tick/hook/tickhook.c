@@ -107,6 +107,15 @@ static void emit_text(u16 type, const char *s)
     emit(type, 0, 0, 0, 0, 0, s, (u32)strlen(s), 0, 0);
 }
 
+/* ---------------- re-entry guard ----------------
+ * Tick's own calls inside a hook (GetCommState, GetFileType, ...) go through
+ * the system-call hooks again; a per-thread counter lets those pass straight
+ * through.  TlsGetValue/TlsSetValue touch GetLastError, so callers keep it. */
+static DWORD tls = TLS_OUT_OF_INDEXES;
+static int tick_busy(void) { return tls == TLS_OUT_OF_INDEXES || TlsGetValue(tls) != 0; }
+static void tick_in(void) { if (tls != TLS_OUT_OF_INDEXES) TlsSetValue(tls, (LPVOID)((UINT_PTR)TlsGetValue(tls) + 1)); }
+static void tick_out(void) { if (tls != TLS_OUT_OF_INDEXES) TlsSetValue(tls, (LPVOID)((UINT_PTR)TlsGetValue(tls) - 1)); }
+
 /* ---------------- COM handle table ---------------- */
 
 #define MAXH 64
@@ -847,8 +856,12 @@ static int usb_port(HANDLE h, char *port)
 
 static BOOLEAN hid_call(HIDBUF_ f, u32 call, int in, HANDLE h, PVOID buf, ULONG n)
 {
-    BOOLEAN r = f(h, buf, n);
-    DWORD err = GetLastError();
+    BOOLEAN r;
+    DWORD err;
+    tick_in();
+    r = f(h, buf, n);
+    err = GetLastError();
+    tick_out();
     char port[8];
     if (R && R->active && buf && n && usb_port(h, port) && !IsBadReadPtr(buf, n))
         emit(REC_USB_XFER, h, port, r != 0, in ? 0x80u : 0, call, buf, in && !r ? 0 : n, 0, 0);   /* failed read: no data */
@@ -874,8 +887,12 @@ static int wu_port(PVOID ih, char *port, HANDLE *dev)
 
 static BOOL WINAPI hk_WinUsb_Initialize(HANDLE dev, PVOID *ih)
 {
-    BOOL r = o_WinUsb_Initialize(dev, ih);
-    DWORD err = GetLastError();
+    BOOL r;
+    DWORD err;
+    tick_in();
+    r = o_WinUsb_Initialize(dev, ih);
+    err = GetLastError();
+    tick_out();
     char port[8];
     if (r && ih && R && R->active && usb_port(dev, port)) {
         int i;
@@ -889,8 +906,12 @@ static BOOL WINAPI hk_WinUsb_Initialize(HANDLE dev, PVOID *ih)
 
 static BOOL WINAPI hk_WinUsb_ControlTransfer(PVOID ih, tk_setup sp, PUCHAR buf, ULONG n, PULONG done, LPOVERLAPPED ov)
 {
-    BOOL r = o_WinUsb_ControlTransfer(ih, sp, buf, n, done, ov);
-    DWORD err = GetLastError();
+    BOOL r;
+    DWORD err;
+    tick_in();
+    r = o_WinUsb_ControlTransfer(ih, sp, buf, n, done, ov);
+    err = GetLastError();
+    tick_out();
     char port[8];
     HANDLE dev;
     if (R && R->active && wu_port(ih, port, &dev)) {
@@ -905,8 +926,12 @@ static BOOL WINAPI hk_WinUsb_ControlTransfer(PVOID ih, tk_setup sp, PUCHAR buf, 
 
 static BOOL WINAPI hk_WinUsb_ReadPipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n, PULONG done, LPOVERLAPPED ov)
 {
-    BOOL r = o_WinUsb_ReadPipe(ih, pipe, buf, n, done, ov);
-    DWORD err = GetLastError();
+    BOOL r;
+    DWORD err;
+    tick_in();
+    r = o_WinUsb_ReadPipe(ih, pipe, buf, n, done, ov);
+    err = GetLastError();
+    tick_out();
     char port[8];
     HANDLE dev;
     if (R && R->active && wu_port(ih, port, &dev)) {
@@ -921,8 +946,12 @@ static BOOL WINAPI hk_WinUsb_ReadPipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n,
 
 static BOOL WINAPI hk_WinUsb_WritePipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n, PULONG done, LPOVERLAPPED ov)
 {
-    BOOL r = o_WinUsb_WritePipe(ih, pipe, buf, n, done, ov);
-    DWORD err = GetLastError();
+    BOOL r;
+    DWORD err;
+    tick_in();
+    r = o_WinUsb_WritePipe(ih, pipe, buf, n, done, ov);
+    err = GetLastError();
+    tick_out();
     char port[8];
     HANDLE dev;
     if (R && R->active && wu_port(ih, port, &dev) && buf && n && !IsBadReadPtr(buf, n))
@@ -933,12 +962,586 @@ static BOOL WINAPI hk_WinUsb_WritePipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n
 
 static BOOL WINAPI hk_WinUsb_Free(PVOID ih)
 {
-    BOOL r = o_WinUsb_Free(ih);
-    DWORD err = GetLastError();
+    BOOL r;
+    DWORD err;
     int i;
+    tick_in();
+    r = o_WinUsb_Free(ih);
+    err = GetLastError();
+    tick_out();
     for (i = 0; i < 16; i++) if (wu[i].ih == ih) wu[i].ih = 0;
     SetLastError(err);
     return r;
+}
+
+/* ---------------- system-call level (Windows NT family) ----------------
+ * Import-table hooks miss calls that do not go through a patched import:
+ * .NET (P/Invoke binds the address once), function pointers looked up before
+ * Tick attached, system DLLs that import from KernelBase or api-ms-* sets.
+ * Every one of them ends in the same few ntdll stubs, so on NT the serial and
+ * device calls are recorded there instead: the stub's first instruction
+ * (mov eax, <service number>; on x64 mov r10, rcx first) is copied to a
+ * trampoline and replaced by a jump to the hook.  Only that exact, position-
+ * independent pattern is patched; anything else (a stub already patched by
+ * another program, an unusual Windows) leaves the import-table hooks in use.
+ *
+ * Reads that finish later (overlapped I/O: events, completion ports as .NET
+ * uses them, completion routines) are noticed when the program learns about
+ * them: right after its wait or completion-port call returns, before it can
+ * reuse the buffer; a 1 ms poller catches the rest. */
+
+typedef struct { union { LONG Status; PVOID Pointer; } u; ULONG_PTR Information; } tk_iosb;
+typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } tk_ustr;
+typedef struct { ULONG Length; HANDLE RootDirectory; tk_ustr *ObjectName; ULONG Attributes; PVOID sd, sqos; } tk_oa;
+#define ST_PENDING 0x103
+#define NT_OK(s) ((LONG)(s) >= 0)
+
+typedef LONG (NTAPI *NTCREATEFILE)(PHANDLE, ACCESS_MASK, tk_oa *, tk_iosb *, PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG,
+                                   PVOID, ULONG);
+typedef LONG (NTAPI *NTRWFILE)(HANDLE, HANDLE, PVOID, PVOID, tk_iosb *, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+typedef LONG (NTAPI *NTDEVIOCTL)(HANDLE, HANDLE, PVOID, PVOID, tk_iosb *, ULONG, PVOID, ULONG, PVOID, ULONG);
+typedef LONG (NTAPI *NTCLOSE)(HANDLE);
+typedef LONG (NTAPI *NTWAIT1)(HANDLE, BOOLEAN, PLARGE_INTEGER);
+typedef LONG (NTAPI *NTWAITN)(ULONG, HANDLE *, int, BOOLEAN, PLARGE_INTEGER);
+typedef LONG (NTAPI *NTREMOVEIOC)(HANDLE, PVOID *, PVOID *, tk_iosb *, PLARGE_INTEGER);
+typedef LONG (NTAPI *NTREMOVEIOCEX)(HANDLE, PVOID, ULONG, PULONG, PLARGE_INTEGER, BOOLEAN);
+typedef ULONG (NTAPI *NTSTATUSTODOS)(LONG);
+
+static NTCREATEFILE t_NtCreateFile;
+static NTRWFILE t_NtReadFile, t_NtWriteFile;
+static NTDEVIOCTL t_NtDeviceIoControlFile;
+static NTCLOSE t_NtClose;
+static NTWAIT1 t_NtWaitForSingleObject;
+static NTWAITN t_NtWaitForMultipleObjects;
+static NTREMOVEIOC t_NtRemoveIoCompletion;
+static NTREMOVEIOCEX t_NtRemoveIoCompletionEx;
+static NTSTATUSTODOS p_RtlNtStatusToDosError;
+static int nt_ok;                   /* serial/device calls recorded at the system-call level */
+static u32 nt_hooked;               /* how many ntdll stubs were patched */
+
+/* reads still running: their I/O status block and buffer */
+#define MAXPEND 64
+static struct { tk_iosb *volatile io; HANDLE h; void *buf; u32 req; char port[8]; } pend[MAXPEND];
+static volatile LONG npend;
+
+static void pend_finish(int i, u32 call)
+{
+    tk_iosb *io = pend[i].io;
+    HANDLE h;
+    void *buf;
+    u32 req, n;
+    LONG st;
+    char port[8];
+    if (!io) return;
+    if (IsBadReadPtr(io, sizeof *io)) st = -1, n = 0;
+    else {
+        st = io->u.Status;
+        if (st == ST_PENDING) return;
+        n = (u32)io->Information;
+    }
+    lock();
+    if (pend[i].io != io) { unlock(); return; }      /* another thread took it */
+    h = pend[i].h; buf = pend[i].buf; req = pend[i].req;
+    memcpy(port, pend[i].port, 8);
+    pend[i].io = 0;
+    __sync_fetch_and_sub(&npend, 1);
+    unlock();
+    if (NT_OK(st) && n && n <= req && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, req, 0, call, buf, n, 0, 0);
+}
+
+static void pend_check(u32 call)
+{
+    int i;
+    if (!npend) return;
+    for (i = 0; i < MAXPEND; i++) if (pend[i].io) pend_finish(i, call);
+}
+
+/* the same status block used again: what it held is finished (or abandoned) */
+static void pend_reuse(tk_iosb *io)
+{
+    int i;
+    if (!npend) return;
+    for (i = 0; i < MAXPEND; i++)
+        if (pend[i].io == io) {
+            pend_finish(i, 4);
+            lock();
+            if (pend[i].io == io) { pend[i].io = 0; __sync_fetch_and_sub(&npend, 1); }
+            unlock();
+        }
+}
+
+static void pend_add(tk_iosb *io, HANDLE h, void *buf, u32 req, const char *port)
+{
+    int i;
+    lock();
+    for (i = 0; i < MAXPEND; i++)
+        if (!pend[i].io) {
+            pend[i].h = h; pend[i].buf = buf; pend[i].req = req;
+            memcpy(pend[i].port, port, 8);
+            __sync_synchronize();
+            pend[i].io = io;
+            __sync_fetch_and_add(&npend, 1);
+            break;
+        }
+    unlock();
+}
+
+static void pend_drop_handle(HANDLE h)
+{
+    int i;
+    if (!npend) return;
+    lock();
+    for (i = 0; i < MAXPEND; i++)
+        if (pend[i].io && pend[i].h == h) { pend[i].io = 0; __sync_fetch_and_sub(&npend, 1); }
+    unlock();
+}
+
+/* last port settings reported per handle, so SetCommState's four steps give one record */
+static struct { HANDLE h; DCB d; } lastdcb[8];
+static volatile LONG lastdcb_n;
+
+static void report_dcb(HANDLE h, const char *port)
+{
+    DCB d;
+    int i;
+    memset(&d, 0, sizeof d);
+    d.DCBlength = sizeof d;
+    if (!GetCommState(h, &d)) return;
+    for (i = 0; i < 8; i++)
+        if (lastdcb[i].h == h) {
+            if (!memcmp(&lastdcb[i].d, &d, sizeof d)) return;
+            lastdcb[i].d = d;
+            emit(REC_DCB, h, port, 1, 0, 2, &d, sizeof d, 0, 0);
+            return;
+        }
+    i = (int)((u32)__sync_fetch_and_add(&lastdcb_n, 1) % 8);
+    lastdcb[i].h = h;
+    lastdcb[i].d = d;
+    emit(REC_DCB, h, port, 1, 0, 2, &d, sizeof d, 0, 0);
+}
+
+/* a handle that receives serial-port requests is a serial port, however it was opened */
+static int adopt_serial(HANDLE h, char *port, const char *why)
+{
+    if (left_out(KIND_SERIAL) || !h || h == INVALID_HANDLE_VALUE) return 0;
+    port[0] = 'C'; port[1] = 'O'; port[2] = 'M'; port[3] = '?'; port[4] = 0;
+    add_handle(h, port);
+    emit(REC_OPEN, h, port, 1, 0, 1, why, (u32)strlen(why), 0, 0);
+    report_dcb(h, port);
+    return 1;
+}
+
+/* "\??\COM3", "\DosDevices\COM3", "\GLOBAL??\usb#..." -> "\\?\COM3" etc.; 0 if not that kind of name */
+static int nt_name(const tk_oa *oa, char *out, u32 cap)
+{
+    static const char *pre[] = {"\\??\\", "\\DosDevices\\", "\\GLOBAL??\\", 0};
+    const WCHAR *w;
+    u32 n, i, k, p;
+    if (!oa || IsBadReadPtr(oa, sizeof *oa) || oa->RootDirectory || !oa->ObjectName ||
+        IsBadReadPtr(oa->ObjectName, sizeof(tk_ustr)))
+        return 0;
+    w = oa->ObjectName->Buffer;
+    n = oa->ObjectName->Length / 2;
+    if (!w || !n || n > 290 || IsBadReadPtr(w, n * 2)) return 0;
+    for (p = 0; pre[p]; p++) {
+        for (k = 0; pre[p][k] && k < n && (w[k] | (w[k] >= 'A' && w[k] <= 'Z' ? 32 : 0)) == (pre[p][k] | (pre[p][k] >= 'A' && pre[p][k] <= 'Z' ? 32 : 0)); k++) ;
+        if (!pre[p][k]) break;
+    }
+    if (!pre[p]) return 0;
+    out[0] = '\\'; out[1] = '\\'; out[2] = '?'; out[3] = '\\';
+    for (i = 4; k < n && i < cap - 1; k++, i++) out[i] = w[k] < 128 ? (char)w[k] : '?';
+    out[i] = 0;
+    return (int)i;
+}
+
+static LONG NTAPI nh_NtCreateFile(PHANDLE ph, ACCESS_MASK acc, tk_oa *oa, tk_iosb *io, PLARGE_INTEGER al, ULONG fa,
+                                  ULONG sh, ULONG disp, ULONG opt, PVOID ea, ULONG eal)
+{
+    LONG st = t_NtCreateFile(ph, acc, oa, io, al, fa, sh, disp, opt, ea, eal);
+    if (R && R->active) {
+        DWORD err = GetLastError();
+        if (!tick_busy()) {
+            char a[300];
+            int n;
+            tick_in();
+            if ((n = nt_name(oa, a, sizeof a)) > 0) {
+                HANDLE h = NT_OK(st) && ph && !IsBadReadPtr(ph, sizeof *ph) ? *ph : INVALID_HANDLE_VALUE;
+                DWORD e = NT_OK(st) ? 0 : p_RtlNtStatusToDosError ? p_RtlNtStatusToDosError(st) : (DWORD)st;
+                after_create(h, a, (u32)n, e, (opt & 0x30) ? 0 : FILE_FLAG_OVERLAPPED);
+            }
+            tick_out();
+        }
+        SetLastError(err);
+    }
+    return st;
+}
+
+static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_iosb *io, PVOID buf, ULONG len,
+                                PLARGE_INTEGER off, PULONG key)
+{
+    char port[8];
+    int ours = 0;
+    LONG st;
+    if (R && R->active) {
+        DWORD err = GetLastError();
+        if (!tick_busy() && port_of(h, port)) {
+            ours = 1;
+            tick_in();
+            if (io && !IsBadWritePtr(io, sizeof *io)) { pend_reuse(io); io->u.Status = ST_PENDING; }
+            tick_out();
+        }
+        SetLastError(err);
+    }
+    st = t_NtReadFile(h, ev, apc, ctx, io, buf, len, off, key);
+    if (ours) {
+        DWORD err = GetLastError();
+        tick_in();
+        if (st == ST_PENDING) {
+            if (io) pend_add(io, h, buf, len, port);
+        } else if (NT_OK(st) && io && !IsBadReadPtr(io, sizeof *io)) {
+            u32 n = (u32)io->Information;
+            if (n && n <= len && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, len, 0, 1, buf, n, 0, 0);
+        }
+        tick_out();
+        SetLastError(err);
+    }
+    return st;
+}
+
+static LONG NTAPI nh_NtWriteFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_iosb *io, PVOID buf, ULONG len,
+                                 PLARGE_INTEGER off, PULONG key)
+{
+    char port[8];
+    int ours = 0;
+    LONG st;
+    if (R && R->active) {
+        DWORD err = GetLastError();
+        ours = !tick_busy() && port_of(h, port);
+        SetLastError(err);
+    }
+    st = t_NtWriteFile(h, ev, apc, ctx, io, buf, len, off, key);
+    if (ours && len) {
+        DWORD err = GetLastError();
+        tick_in();
+        if (!IsBadReadPtr(buf, len)) {
+            int done = NT_OK(st) && st != ST_PENDING;
+            u32 written = st == ST_PENDING ? 0xffffffffu
+                        : done && io && !IsBadReadPtr(io, sizeof *io) ? (u32)io->Information : 0;
+            emit(REC_WRITE, h, port, len, written, done ? 2 : 0, buf, len, 0, 0);
+        }
+        tick_out();
+        SetLastError(err);
+    }
+    return st;
+}
+
+#define SER_IOCTL(fn) ((0x1bu << 16) | ((fn) << 2))
+
+static void serial_ioctl(HANDLE h, const char *port, ULONG code, PVOID in, ULONG nin, LONG st)
+{
+    int ok = NT_OK(st);
+    switch (code) {
+    case SER_IOCTL(1): case SER_IOCTL(3): case SER_IOCTL(23): case SER_IOCTL(25):    /* baud, line, chars, handflow */
+        if (ok) report_dcb(h, port);
+        break;
+    case SER_IOCTL(7):                                                                /* timeouts */
+        if (in && nin >= 20 && !IsBadReadPtr(in, 20)) emit(REC_TIMEOUTS, h, port, ok, 0, 2, in, 20, 0, 0);
+        break;
+    case SER_IOCTL(9): emit(REC_ESCAPE, h, port, SETDTR, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(10): emit(REC_ESCAPE, h, port, CLRDTR, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(12): emit(REC_ESCAPE, h, port, SETRTS, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(13): emit(REC_ESCAPE, h, port, CLRRTS, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(14): emit(REC_ESCAPE, h, port, SETXOFF, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(15): emit(REC_ESCAPE, h, port, SETXON, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(4): emit(REC_ESCAPE, h, port, SETBREAK, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(5): emit(REC_ESCAPE, h, port, CLRBREAK, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(11): emit(REC_ESCAPE, h, port, RESETDEV, ok, 2, 0, 0, 0, 0); break;
+    case SER_IOCTL(19):                                                               /* purge */
+        if (in && nin >= 4 && !IsBadReadPtr(in, 4)) emit(REC_PURGE, h, port, *(u32 *)in, ok, 2, 0, 0, 0, 0);
+        break;
+    case SER_IOCTL(2):                                                                /* queue sizes (SetupComm) */
+        if (in && nin >= 8 && !IsBadReadPtr(in, 8)) emit(REC_SETUP, h, port, ((u32 *)in)[0], ((u32 *)in)[1], 2, 0, 0, 0, 0);
+        break;
+    case SER_IOCTL(6):                                                                /* TransmitCommChar */
+        if (in && nin >= 1 && !IsBadReadPtr(in, 1)) emit(REC_WRITE, h, port, 1, ok ? 1 : 0, 5, in, 1, 0, 0);
+        break;
+    default:
+        break;                      /* queries, waits for events: not recorded */
+    }
+}
+
+static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_iosb *io, ULONG code,
+                                           PVOID in, ULONG nin, PVOID out, ULONG nout)
+{
+    char port[8];
+    int ours = 0;
+    LONG st;
+    if (R && R->active) {
+        DWORD err = GetLastError();
+        if (!tick_busy()) {
+            ours = port_of(h, port);
+            if (!ours && (code >> 16) == 0x1b && (code & 0xfffc) >= SER_IOCTL(1) && (code & 0xffff) <= (SER_IOCTL(40) & 0xffff)) {
+                tick_in();
+                ours = adopt_serial(h, port, attached ? "(opened before Tick attached)" : "(serial port opened without a COM name)");
+                tick_out();
+            }
+        }
+        SetLastError(err);
+    }
+    st = t_NtDeviceIoControlFile(h, ev, apc, ctx, io, code, in, nin, out, nout);
+    if (ours) {
+        DWORD err = GetLastError();
+        tick_in();
+        if (port[0] == 'u') {                                           /* a USB/vendor device */
+            u32 ni = in && nin <= 4096 && !IsBadReadPtr(in, nin) ? nin : 0;
+            u32 no = NT_OK(st) && st != ST_PENDING && out && io && !IsBadReadPtr(io, sizeof *io) &&
+                     io->Information <= nout && io->Information <= 4096 ? (u32)io->Information : 0;
+            if (no && IsBadReadPtr(out, no)) no = 0;
+            emit(REC_IOCTL, h, port, code, ni, no, in, ni, out, no);
+        } else serial_ioctl(h, port, code, in, nin, st);
+        tick_out();
+        SetLastError(err);
+    }
+    return st;
+}
+
+static LONG NTAPI nh_NtClose(HANDLE h)
+{
+    char port[8];
+    int ours = 0;
+    LONG st;
+    if (R) {
+        DWORD err = GetLastError();
+        ours = port_of(h, port);
+        SetLastError(err);
+    }
+    st = t_NtClose(h);
+    if (ours) {
+        DWORD err = GetLastError();
+        int i;
+        tick_in();
+        pend_drop_handle(h);
+        remove_handle(h);
+        for (i = 0; i < 8; i++) if (lastdcb[i].h == h) lastdcb[i].h = 0;   /* handle values are reused */
+        emit(REC_CLOSE, h, port, NT_OK(st), 0, 0, 0, 0, 0, 0);
+        tick_out();
+        SetLastError(err);
+    }
+    return st;
+}
+
+/* the program learns that I/O finished: record finished reads before it touches their buffers */
+static void after_wait(void)
+{
+    DWORD err;
+    if (!npend || !R || !R->active) return;
+    err = GetLastError();
+    if (!tick_busy()) {
+        tick_in();
+        pend_check(6);
+        tick_out();
+    }
+    SetLastError(err);
+}
+
+static LONG NTAPI nh_NtWaitForSingleObject(HANDLE h, BOOLEAN al, PLARGE_INTEGER to)
+{
+    LONG st = t_NtWaitForSingleObject(h, al, to);
+    after_wait();
+    return st;
+}
+
+static LONG NTAPI nh_NtWaitForMultipleObjects(ULONG n, HANDLE *hs, int type, BOOLEAN al, PLARGE_INTEGER to)
+{
+    LONG st = t_NtWaitForMultipleObjects(n, hs, type, al, to);
+    after_wait();
+    return st;
+}
+
+static LONG NTAPI nh_NtRemoveIoCompletion(HANDLE port, PVOID *key, PVOID *ctx, tk_iosb *io, PLARGE_INTEGER to)
+{
+    LONG st = t_NtRemoveIoCompletion(port, key, ctx, io, to);
+    after_wait();
+    return st;
+}
+
+static LONG NTAPI nh_NtRemoveIoCompletionEx(HANDLE port, PVOID info, ULONG n, PULONG got, PLARGE_INTEGER to, BOOLEAN al)
+{
+    LONG st = t_NtRemoveIoCompletionEx(port, info, n, got, to, al);
+    after_wait();
+    return st;
+}
+
+/* ---- patching the stubs ---- */
+
+static u8 *tramp_mem;
+static u32 tramp_used;
+
+static u8 *tramp_alloc(u8 *near_to, u32 n)
+{
+    u8 *p;
+    if (!tramp_mem) {
+#ifdef _WIN64
+        UINT_PTR base = (UINT_PTR)near_to & ~(UINT_PTR)0xffff;
+        u32 i;
+        for (i = 1; i < 0x7000 && !tramp_mem; i++) {
+            if (base > (UINT_PTR)i * 0x10000 + 0x10000)
+                tramp_mem = VirtualAlloc((void *)(base - (UINT_PTR)i * 0x10000), 4096, MEM_RESERVE | MEM_COMMIT,
+                                         PAGE_EXECUTE_READWRITE);
+            if (!tramp_mem)
+                tramp_mem = VirtualAlloc((void *)(base + (UINT_PTR)i * 0x10000 + 0x1000000), 4096, MEM_RESERVE | MEM_COMMIT,
+                                         PAGE_EXECUTE_READWRITE);
+        }
+#else
+        (void)near_to;
+        tramp_mem = VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#endif
+        if (!tramp_mem) return 0;
+    }
+    if (tramp_used + n > 4096) return 0;
+    p = tramp_mem + tramp_used;
+    tramp_used += (n + 15) & ~15u;
+    return p;
+}
+
+static int cas8(volatile u64 *p, u64 oldv, u64 newv)
+{
+#ifdef _WIN64
+    return __sync_bool_compare_and_swap((volatile long long *)p, (long long)oldv, (long long)newv);
+#else
+    unsigned char ok;
+    __asm__ __volatile__("lock; cmpxchg8b %1\n\tsete %0"
+                         : "=q"(ok), "+m"(*p), "+A"(oldv)
+                         : "b"((u32)newv), "c"((u32)(newv >> 32))
+                         : "memory", "cc");
+    return ok;
+#endif
+}
+
+/* write the 5-byte jump in one step whenever it fits in an aligned 8-byte word
+ * (another thread may be running the stub when Tick attaches) */
+static int write_jump(u8 *f, const u8 *jmp)
+{
+    DWORD old;
+    UINT_PTR a = (UINT_PTR)f;
+    u32 off = (u32)(a & 7), i, tries;
+    int ok = 0;
+    if (!VirtualProtect(f, 16, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    if (off <= 3) {
+        volatile u64 *q = (volatile u64 *)(a - off);
+        for (tries = 0; tries < 8 && !ok; tries++) {
+            u64 o = *q, nv = o;
+            u8 *b = (u8 *)&nv;
+            for (i = 0; i < 5; i++) b[off + i] = jmp[i];
+            ok = cas8(q, o, nv);
+        }
+    } else {
+        for (i = 0; i < 5; i++) f[i] = jmp[i];
+        ok = 1;
+    }
+    VirtualProtect(f, 16, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, 16);
+    return ok;
+}
+
+/* does this ntdll stub start the way Tick can move? */
+static u8 *stub_of(HMODULE nt, const char *name)
+{
+    u8 *f = (u8 *)(void *)GetProcAddress(nt, name);
+    if (!f || IsBadReadPtr(f, 16)) return 0;
+#ifdef _WIN64
+    if (f[0] == 0x4c && f[1] == 0x8b && f[2] == 0xd1 && f[3] == 0xb8) return f;    /* mov r10, rcx; mov eax, imm32 */
+#else
+    if (f[0] == 0xb8) return f;                                                     /* mov eax, imm32 */
+#endif
+    return 0;
+}
+
+static int nt_hook(u8 *f, void *hook, void **tramp)
+{
+    u8 jmp[5], *t;
+    INT_PTR rel;
+    if (!f) return 0;
+#ifdef _WIN64
+    if (!(t = tramp_alloc(f, 40))) return 0;
+    memcpy(t, f, 8);                                            /* mov r10, rcx; mov eax, N */
+    t[8] = 0xff; t[9] = 0x25; t[10] = t[11] = t[12] = t[13] = 0;   /* jmp [rip+0] */
+    *(u64 *)(t + 14) = (u64)(UINT_PTR)(f + 8);
+    t[24] = 0xff; t[25] = 0x25; t[26] = t[27] = t[28] = t[29] = 0; /* relay: jmp [rip+0] -> hook */
+    *(u64 *)(t + 30) = (u64)(UINT_PTR)hook;
+    rel = (INT_PTR)(t + 24) - (INT_PTR)(f + 5);
+    if (rel > 0x7fffffffLL || rel < -0x7fffffffLL) return 0;
+#else
+    if (!(t = tramp_alloc(f, 10))) return 0;
+    memcpy(t, f, 5);                                            /* mov eax, N */
+    t[5] = 0xe9;
+    *(u32 *)(t + 6) = (u32)((f + 5) - (t + 10));
+    rel = (INT_PTR)hook - (INT_PTR)(f + 5);
+#endif
+    jmp[0] = 0xe9;
+    *(u32 *)(jmp + 1) = (u32)rel;
+    *tramp = t;
+    __sync_synchronize();
+    if (!write_jump(f, jmp)) return 0;
+    nt_hooked++;
+    return 1;
+}
+
+static DWORD WINAPI pend_poller(LPVOID arg)
+{
+    (void)arg;
+    tick_in();
+    for (;;) {
+        Sleep(npend ? 1 : 20);
+        if (R && R->active) pend_check(4);
+    }
+    return 0;
+}
+
+/* attached to a running program: find the serial ports it opened before Tick came
+ * (GetFileType can block on a busy pipe, so not on the program's threads) */
+static DWORD WINAPI scan_handles(LPVOID arg)
+{
+    UINT_PTR v;
+    char port[8];
+    (void)arg;
+    tick_in();
+    for (v = 4; v < 0x10000; v += 4) {
+        HANDLE h = (HANDLE)v;
+        DCB d;
+        if (port_of(h, port)) continue;
+        if (GetFileType(h) != FILE_TYPE_CHAR) continue;
+        memset(&d, 0, sizeof d);
+        d.DCBlength = sizeof d;
+        if (GetCommState(h, &d)) adopt_serial(h, port, "(opened before Tick attached)");
+    }
+    return 0;
+}
+
+static int nt_install(void)
+{
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    u8 *cf, *rf, *wf, *io, *cl;
+    if (!nt || tls == TLS_OUT_OF_INDEXES) return 0;
+    p_RtlNtStatusToDosError = (NTSTATUSTODOS)(void *)GetProcAddress(nt, "RtlNtStatusToDosError");
+    cf = stub_of(nt, "NtCreateFile");
+    rf = stub_of(nt, "NtReadFile");
+    wf = stub_of(nt, "NtWriteFile");
+    io = stub_of(nt, "NtDeviceIoControlFile");
+    cl = stub_of(nt, "NtClose");
+    if (!cf || !rf || !wf || !io || !cl) return 0;      /* all five, or the import-table way */
+    if (!nt_hook(cf, (void *)nh_NtCreateFile, (void **)&t_NtCreateFile) ||
+        !nt_hook(rf, (void *)nh_NtReadFile, (void **)&t_NtReadFile) ||
+        !nt_hook(wf, (void *)nh_NtWriteFile, (void **)&t_NtWriteFile) ||
+        !nt_hook(io, (void *)nh_NtDeviceIoControlFile, (void **)&t_NtDeviceIoControlFile) ||
+        !nt_hook(cl, (void *)nh_NtClose, (void **)&t_NtClose))
+        return 0;                   /* cannot happen after the checks; the patched ones still pass calls through */
+    /* where finished reads become visible; optional */
+    nt_hook(stub_of(nt, "NtWaitForSingleObject"), (void *)nh_NtWaitForSingleObject, (void **)&t_NtWaitForSingleObject);
+    nt_hook(stub_of(nt, "NtWaitForMultipleObjects"), (void *)nh_NtWaitForMultipleObjects, (void **)&t_NtWaitForMultipleObjects);
+    nt_hook(stub_of(nt, "NtRemoveIoCompletion"), (void *)nh_NtRemoveIoCompletion, (void **)&t_NtRemoveIoCompletion);
+    nt_hook(stub_of(nt, "NtRemoveIoCompletionEx"), (void *)nh_NtRemoveIoCompletionEx, (void **)&t_NtRemoveIoCompletionEx);
+    return 1;
 }
 
 /* ---------------- hook table and IAT patching ---------------- */
@@ -989,6 +1592,10 @@ static struct { const char *dll; const char *name; void *hook; void **orig; } ho
     {"winusb.dll", "WinUsb_Free", (void *)hk_WinUsb_Free, (void **)&o_WinUsb_Free},
 };
 #define NHOOKS (sizeof hooks / sizeof hooks[0])
+/* the first NSERIAL entries (CreateFile ... CloseHandle) are recorded by the
+ * system-call hooks when those are in place: not patched then (no doubles) */
+#define NSERIAL 15
+#define SKIP_HOOK(i) (nt_ok && (i) < NSERIAL)
 
 static FARPROC WINAPI hk_GetProcAddress(HMODULE m, LPCSTR name)
 {
@@ -997,7 +1604,7 @@ static FARPROC WINAPI hk_GetProcAddress(HMODULE m, LPCSTR name)
     u32 i;
     if (r && ready)
         for (i = 0; i < NHOOKS; i++)
-            if (*hooks[i].orig && (void *)r == *hooks[i].orig) { r = (FARPROC)hooks[i].hook; break; }
+            if (!SKIP_HOOK(i) && *hooks[i].orig && (void *)r == *hooks[i].orig) { r = (FARPROC)hooks[i].hook; break; }
     SetLastError(err);
     return r;
 }
@@ -1034,7 +1641,7 @@ static void patch_module(u8 *base, u32 region)
         for (slot = (UINT_PTR *)(base + d->FirstThunk); !IsBadReadPtr(slot, sizeof *slot) && *slot; slot++) {
             u32 i;
             for (i = 0; i < NHOOKS; i++) {
-                if (*hooks[i].orig && *slot == (UINT_PTR)*hooks[i].orig) {
+                if (!SKIP_HOOK(i) && *hooks[i].orig && *slot == (UINT_PTR)*hooks[i].orig) {
                     DWORD old;
                     if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
                         *slot = (UINT_PTR)hooks[i].hook;
@@ -1128,22 +1735,59 @@ __declspec(dllexport) void WINAPI TickInit(void)
     if (!R || R->magic != RING_MAGIC || R->version != RING_VERSION) { R = 0; return; }
     attached = R->pad[0] == 2;
     use_qpc = QueryPerformanceFrequency(&f) && f.QuadPart > 1000;
+    {   /* Tick listened to this process before: that copy's hooks are still in place and
+         * write into the same ring (same name), so this copy stays out of the way.  The
+         * first copy leaves a named event for the life of the process as its mark. */
+        char mark[40];
+        HANDLE ev;
+        sb_init(&b, 40);
+        sb_str(&b, "TickHookIn_");
+        sb_u32(&b, GetCurrentProcessId());
+        for (i = 0; i < 39 && b.p[i]; i++) mark[i] = b.p[i];
+        mark[i] = 0;
+        sb_free(&b);
+        ev = CreateEventA(0, TRUE, FALSE, mark);
+        if (ev && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(ev);
+            emit_text(REC_TEXT, "TickHook was already active in this program (Tick listened to it before): using it");
+            return;
+        }
+    }
     (void)k;
+    tls = TlsAlloc();
     resolve_originals();
+    /* NT: serial and device calls at the system-call level (every caller) */
+    if (!(GetVersion() & 0x80000000u)) nt_ok = nt_install();
     /* a hook whose original is missing (Windows 95: some W functions) is
      * simply never installed: patch_module only replaces known originals */
     ready = 1;
     scan_modules();
-    R->hooked = (u32)patched_slots;
-    sb_init(&b, 300);
+    R->hooked = (u32)patched_slots + nt_hooked;
+    sb_init(&b, 400);
     sb_str(&b, "TickHook active in ");
     GetModuleFileNameA(0, text, sizeof text);
     sb_str(&b, text);
-    sb_str(&b, ": ");
+#ifdef _WIN64
+    sb_str(&b, " (64-bit): ");
+#else
+    sb_str(&b, " (32-bit): ");
+#endif
+    if (nt_ok) {
+        sb_str(&b, "system-call hooks on (");
+        sb_u32(&b, nt_hooked);
+        sb_str(&b, " ntdll stubs), ");
+    } else if (!(GetVersion() & 0x80000000u)) {
+        sb_str(&b, "system-call hooks NOT possible (ntdll stubs unexpected), import-table hooks only; ");
+    }
     sb_u32(&b, (u32)patched_slots);
     sb_str(&b, " import slots hooked");
     emit_text(REC_TEXT, b.p);
     sb_free(&b);
+    if (nt_ok) {
+        HANDLE th = CreateThread(0, 0, pend_poller, 0, 0, 0);
+        if (th) CloseHandle(th);
+        if (attached && (th = CreateThread(0, 0, scan_handles, 0, 0, 0)) != 0) CloseHandle(th);
+    }
 }
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID r)

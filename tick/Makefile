@@ -92,9 +92,11 @@ clean:
 
 # test helpers for Wine runs (use the normal mingw C runtime; not shipped)
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
-            $(B)/fakewinvendor.exe $(B)/mklink.exe $(B)/lnkdump.exe
+            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/mklink.exe $(B)/lnkdump.exe
 $(B)/fakewinvendor.exe: tests/fakewinvendor.c | $(B)
 	$(CC) -O2 -mwindows -o $@ $<
+$(B)/fakewinvendor64.exe: tests/fakewinvendor.c | $(B)
+	$(CC64) -O2 -mwindows -o $@ $<
 $(B)/mklink.exe: tests/mklink.c | $(B)
 	$(CC) -O2 -o $@ $< -lole32 -luuid
 $(B)/lnkdump.exe: tests/lnkdump.c src/lnk.c src/rt.c | $(B)

@@ -60,7 +60,6 @@ void cfg_load(void)
     g_cfg.rec_serial = GetPrivateProfileIntA("tick", "record_serial", 1, ini_path) != 0;
     g_cfg.rec_net = GetPrivateProfileIntA("tick", "record_network", 1, ini_path) != 0;
     g_cfg.rec_usb = GetPrivateProfileIntA("tick", "record_usb", 1, ini_path) != 0;
-    GetPrivateProfileStringA("tick", "sessions_folder", "", g_cfg.dir, MAX_PATH, ini_path);
     if (g_cfg.interval_ms < 100) g_cfg.interval_ms = 100;
     if (g_cfg.interval_ms > 600000) g_cfg.interval_ms = 600000;
     if (g_cfg.full_every < 1) g_cfg.full_every = 1;
@@ -93,7 +92,6 @@ int cfg_save(void)
     ok = ok && put_int("record_serial", (u32)g_cfg.rec_serial);
     ok = ok && put_int("record_network", (u32)g_cfg.rec_net);
     ok = ok && put_int("record_usb", (u32)g_cfg.rec_usb);
-    ok = ok && WritePrivateProfileStringA("tick", "sessions_folder", g_cfg.dir, ini_path);
     return ok != 0;
 }
 
@@ -159,7 +157,48 @@ static void update_buttons(void)
 
 static int start_recording(void);
 static int has_prefix_i(const char *s, const char *pre);
-static int warned_folder;
+
+/* Tick cannot write next to Tick.exe: the user chooses a folder (kept until Tick closes) */
+typedef struct { HWND owner; void *root; LPSTR display; LPCSTR title; UINT flags; void *fn; LPARAM lp; int image; } tk_browseinfo;
+typedef void *(WINAPI *SHBFF)(tk_browseinfo *);
+typedef BOOL (WINAPI *SHGPFIL)(void *, LPSTR);
+typedef LONG (WINAPI *COINIT)(void *);
+static int ask_folder(char *out)
+{
+    HMODULE sh = LoadLibraryA("shell32.dll"), ole = LoadLibraryA("ole32.dll");
+    SHBFF bff = sh ? (SHBFF)(void *)GetProcAddress(sh, "SHBrowseForFolderA") : 0;
+    SHGPFIL gp = sh ? (SHGPFIL)(void *)GetProcAddress(sh, "SHGetPathFromIDListA") : 0;
+    COINIT ci = ole ? (COINIT)(void *)GetProcAddress(ole, "CoInitialize") : 0;
+    char disp[MAX_PATH];
+    tk_browseinfo bi;
+    void *pidl;
+    sbuf b;
+    int ok = 0;
+    sb_init(&b, 400);
+    sb_str(&b, "Tick cannot save recordings next to Tick.exe (");
+    sb_str(&b, g_exe_dir);
+    sb_str(&b, "). Write-protected USB stick or read-only folder?\n\nChoose the folder for the recordings in the next window.");
+    MessageBoxA(g_hwnd, b.p ? b.p : "Choose a folder for the recordings.", "Tick", MB_OK | MB_ICONWARNING);
+    sb_free(&b);
+    if (!bff || !gp) return 0;
+    if (ci) ci(0);
+    memset(&bi, 0, sizeof bi);
+    bi.owner = g_hwnd;
+    bi.display = disp;
+    bi.title = "Folder for Tick's recordings (a TickSessions folder is made inside):";
+    bi.flags = 0x1 | 0x10;          /* file-system folders only; edit box */
+    pidl = bff(&bi);
+    if (pidl && gp(pidl, out) && out[0]) {
+        int n = lstrlenA(out);
+        if (n + 14 < MAX_PATH) {
+            if (out[n - 1] != '\\') lstrcatA(out, "\\");
+            lstrcatA(out, "TickSessions");
+            ok = 1;
+        }
+    }
+    if (!ok) out[0] = 0;
+    return ok;
+}
 int tick_start_recording(void) { return start_recording(); }
 
 static int start_recording(void)
@@ -167,20 +206,17 @@ static int start_recording(void)
     char err[200];
     if (session_active()) return 1;
     if (!session_start(err, sizeof err)) {
-        MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
-        return 0;
-    }
-    if (!g_cfg.dir[0] && !has_prefix_i(session_dir(), g_exe_dir) && !warned_folder) {
-        sbuf b;
-        warned_folder = 1;
-        sb_init(&b, 3 * MAX_PATH);
-        sb_str(&b, "Tick cannot write next to Tick.exe (");
-        sb_str(&b, g_exe_dir);
-        sb_str(&b, "): write-protected USB stick or read-only folder?\n\nThis recording goes to:\n");
-        sb_str(&b, session_dir());
-        sb_str(&b, "\n\nCopy that folder to the USB stick afterwards.");
-        MessageBoxA(g_hwnd, b.p ? b.p : "Recording into another folder.", "Tick", MB_OK | MB_ICONWARNING);
-        sb_free(&b);
+        /* not next to Tick.exe (write-protected stick, read-only folder): ask, never guess */
+        if (g_cfg.dir[0] || !ask_folder(g_cfg.dir)) {
+            if (g_cfg.dir[0]) MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
+            g_cfg.dir[0] = 0;
+            return 0;
+        }
+        if (!session_start(err, sizeof err)) {
+            MessageBoxA(g_hwnd, "Tick cannot write to that folder either. Nothing is recorded.", "Tick", MB_OK | MB_ICONERROR);
+            g_cfg.dir[0] = 0;
+            return 0;
+        }
     }
     rec_start_tick = GetTickCount();
     capture_start();
@@ -460,7 +496,6 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
         CheckDlgButton(d, IDC_TITLES, g_cfg.titles ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_MASK, g_cfg.mask_self ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(d, IDC_TOPMOST, g_cfg.topmost ? BST_CHECKED : BST_UNCHECKED);
-        SetDlgItemTextA(d, IDC_DIR, g_cfg.dir);
         CheckDlgButton(d, IDC_PROGONLY, g_cfg.program_only ? BST_CHECKED : BST_UNCHECKED);
 #ifndef TICK_SCREEN_ONLY
         CheckDlgButton(d, IDC_COPYSET, g_cfg.copy_settings ? BST_CHECKED : BST_UNCHECKED);
@@ -493,7 +528,6 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
             g_cfg.titles = IsDlgButtonChecked(d, IDC_TITLES) == BST_CHECKED;
             g_cfg.mask_self = IsDlgButtonChecked(d, IDC_MASK) == BST_CHECKED;
             g_cfg.topmost = IsDlgButtonChecked(d, IDC_TOPMOST) == BST_CHECKED;
-            GetDlgItemTextA(d, IDC_DIR, g_cfg.dir, MAX_PATH);
 #ifndef TICK_SCREEN_ONLY
             g_cfg.copy_settings = IsDlgButtonChecked(d, IDC_COPYSET) == BST_CHECKED;
             g_cfg.rec_serial = IsDlgButtonChecked(d, IDC_RECSER) == BST_CHECKED;

@@ -95,7 +95,7 @@ sleep 2
 echo "== 5: the shortcut dropped onto Tick's window (as from a file manager: XDND -> WM_DROPFILES)"
 "\$W" Tick.exe &
 sleep 6
-tw=\$(xdotool search --name "^Tick - LibreTap" | head -1)
+tw=\$(xdotool search --name "^Tick [0-9.]* - LibreTap" | head -1)
 lnk=\$("\$W" winepath -u "\$progs\\\\Fake Vendor\\\\Fake VendorSoft.lnk" 2>/dev/null | tr -d '\r')
 echo "dropping \$(basename "\$lnk") onto window \$tw"
 eval \$(xdotool getwindowgeometry --shell "\$tw")

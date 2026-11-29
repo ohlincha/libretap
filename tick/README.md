@@ -28,8 +28,10 @@ at all), so it watches the screen and records marks and syncs, but does not list
 1. Copy `Tick.exe` to a USB stick (or any folder) and double-click it on the instrument PC. Get it from the
    [releases page](https://github.com/ohlincha/libretap/releases) (`Tick-…-Windows.zip`), or from LibreTap on
    your laptop: *Copy Tick to a USB stick…*.
-2. Press **Start**. The window shows the folder it records into: `TickSessions\` next to `Tick.exe` (if that
-   folder cannot be written: `Documents\TickSessions`, then the TEMP folder).
+2. Press **Start**. Tick records into `TickSessions\` next to `Tick.exe`; the window shows the folder. If it
+   cannot write there (write-protected stick, read-only folder), it says so and asks you to choose a folder; it
+   never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the zip
+   (Tick warns if it runs from a temporary copy).
 3. **Optional, experimental:** press **Start a program...** and choose the program that talks to the instrument: from the
    list (programs running now, Start menu and Desktop shortcuts, installed programs), with **Browse...** (a
    program or a shortcut), or with **Pick window** (click its window). A program or shortcut can also be dropped
@@ -47,7 +49,7 @@ so a camera photo of Tick's window ties the PC's time to the laptop's.
 
 Settings (*Settings...* or `Tick.ini` next to `Tick.exe`, section `[tick]`): `interval_ms` (500), `full_every` (60),
 `tile` (32), `cursor` (1), `window_titles` (1), `hide_tick_window` (1), `on_top` (1), `copy_settings` (1),
-`program_windows_only` (0), `sessions_folder` (empty).
+`program_windows_only` (0).
 
 By default the whole screen is recorded. *Settings... > Screenshots show only the vendor program's windows* keeps
 only the visible windows (including dialogs and pop-ups) of the program Tick started or listens to and paints the
@@ -146,7 +148,23 @@ options: --gui  --dir DIR  --interval MS  --full-every N  --no-screen  --no-titl
   `WSAGetOverlappedResult`/`GetOverlappedResult`), `closesocket` (wsock32.dll programs too: its functions forward to
   ws2_32 on NT); USB: device handles opened with `CreateFile` on `\\?\usb#…`, `\\?\hid#…` or `\\.\<driver>` paths
   (ReadFile/WriteFile/DeviceIoControl on them), `HidD_Get/SetFeature`, `HidD_GetInputReport`,
-  `HidD_SetOutputReport`, `WinUsb_Initialize/ControlTransfer/ReadPipe/WritePipe/Free`. Each hook calls the real function first and keeps its result and
+  `HidD_SetOutputReport`, `WinUsb_Initialize/ControlTransfer/ReadPipe/WritePipe/Free`.
+  On Windows NT/2000 and later the serial and device calls are recorded one level lower instead, in ntdll's
+  system-call stubs `NtCreateFile`, `NtReadFile`, `NtWriteFile`, `NtDeviceIoControlFile`, `NtClose` (the
+  import-table hooks for those functions are then left out, so nothing is recorded twice). Every caller ends
+  there: .NET programs (whose P/Invoke binds addresses once, so import-table hooks never see them, above all when
+  Tick attaches later), function pointers looked up before Tick came, system DLLs that import from KernelBase.
+  Only a stub that starts exactly with `mov eax, <number>` (x64: `mov r10, rcx; mov eax, <number>`) is patched:
+  that instruction moves to a trampoline and a jump takes its place, written in one atomic step where possible;
+  if any of the five stubs looks different (another program hooked it, an unusual Windows), the import-table hooks
+  are used as before. Port settings come from the serial driver requests (baud, line control, handshake, timeouts,
+  DTR/RTS, break, purge, queue sizes) and are reported as the resulting DCB. A handle that receives serial-port
+  requests is treated as a serial port however it was opened. Reads that finish later (overlapped I/O through
+  events, I/O completion ports as .NET uses them, completion routines) are recorded when the program learns about
+  them, right after `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtRemoveIoCompletion(Ex)` return, and
+  by a 1 ms poller otherwise. When attaching, a separate thread looks for serial ports the program opened before.
+  The first status line of a session says what was hooked ("system-call hooks on (9 ntdll stubs)").
+  Each hook calls the real function first and keeps its result and
   error code; it then puts a record into a 1 MB lock-free ring in shared memory (`src/ring.c`) and never waits:
   if the ring is full the record is dropped and counted. Tick reads the ring every 25 ms. When Tick stops or
   closes, the hooks pass calls straight through. Network, USB and file hooks are meant to be added as more lines
@@ -219,16 +237,24 @@ pseudo-terminal mapped to COM1 (open, settings, timeouts, DTR, purge, writes, re
 program listened to through TickHelper64/TickHook64; TickEyes.exe; program-windows-only capture with a 64-bit
 notepad (Tick's own window, deliberately not masked, came out black).
 
-**First run on a real instrument PC (2026-11-29), serial: failed.** Started from Tick, the vendor program could not
-acquire, and nothing was recorded; attached to the running program, nothing was recorded either. The cause is
-not known yet. Until it is fixed, do not use *Start a program...* or *Pick window* on an instrument that matters:
-record the screen only (Start without a program) and capture serial traffic with the serial tap. In the same run
-Stop kept Tick attached, so a new program was refused ("already listening"); Tick now offers to stop listening.
+**First run on a real instrument PC (2026-11-29, Windows 7, PerkinElmer software for a Lambda 750), serial:
+failed.** Started from Tick, the vendor program could not acquire, and nothing was recorded; attached to the
+running program, nothing was recorded either. Two causes found and fixed in Tick 0.6 (not yet retried on that
+PC): (1) an "Any CPU" .NET program has a 32-bit file but runs 64-bit on 64-bit Windows; Tick chose its listener
+from the file and loaded the 32-bit one, redirecting the program's first thread into it; now it asks the started
+process. (2) Import-table hooks cannot see .NET's serial calls (bound once by P/Invoke) or reads finished
+through a completion port; now recorded at the system-call level. Tested under Wine with a test program that does
+exactly that (`tests/wine-test-dotnet.sh`, 32 and 64 bit, attached and started): Tick 0.5.1 recorded nothing
+attached and no reads when started; Tick 0.6 records both directions in all four cases. Still possible on that
+PC: the instrument link runs in another program than the one chosen (a helper or service). Until Tick has been
+retried there, keep using the serial tap for the traffic. In the same run Stop kept Tick attached, so a new
+program was refused ("already listening"); Tick now offers to stop listening.
 
 **Otherwise not tested on real Windows or real hardware yet**: no run on an actual Windows 2000/XP/7/10/11 PC, none on
 Windows 95/98 (the 9x injection path is written but has never run), not with a real vendor program, not on a
 Pentium II. Wine's serial driver and window manager differ from Windows (e.g. DTR changes fail on a pty; no
 always-on-top without a window manager). Not tested at all: *Pick the program's window...* and *Listen to a
 running program* (32- and 64-bit). Known gaps: 16-bit (Windows 3.x) and DOS vendor programs cannot be
-listened to (screen recording still works); `ReadFileEx`
-completion routines are not seen; programs that talk to the port through a kernel driver of their own are not seen.
+listened to (screen recording still works); a program whose instrument link runs in another process (a helper
+it starts, a Windows service) is not followed yet: listen to that process instead; programs that talk to the
+port through a kernel driver of their own are not seen.

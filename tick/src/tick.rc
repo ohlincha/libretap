@@ -52,8 +52,7 @@ BEGIN
   AUTOCHECKBOX "serial ports", IDC_RECSER, 116, 135, 50, 10
   AUTOCHECKBOX "network", IDC_RECNET, 168, 135, 40, 10
   AUTOCHECKBOX "USB", IDC_RECUSB, 212, 135, 40, 10
-  LTEXT "Sessions folder (empty: TickSessions next to Tick.exe):", -1, 8, 154, 240, 8
-  EDITTEXT IDC_DIR, 8, 164, 244, 12, ES_AUTOHSCROLL
+  LTEXT "Recordings go to TickSessions next to Tick.exe. If Tick cannot write there, it asks where.", -1, 8, 154, 244, 20
   PUSHBUTTON "Open sessions folder", IDC_OPENDIR, 8, 182, 100, 14
   LTEXT "", IDC_INFO, 8, 204, 244, 48
   DEFPUSHBUTTON "OK", IDOK, 146, 258, 50, 14

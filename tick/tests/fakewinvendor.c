@@ -1,14 +1,35 @@
 /* fakewinvendor.exe - a stand-in vendor program WITH a window ("Fake VendorSoft"), for testing
  * Tick's program list, restart and Pick window.  Logs its command line and working folder to
  * vendor-start.log next to itself, then every second asks the instrument on its COM port.
- *   fakewinvendor [COM1]
+ *   fakewinvendor [COM1] [dotnet]
+ * "dotnet" behaves like a .NET SerialPort: the serial functions are looked up with GetProcAddress
+ * once at start (so later import-table patching cannot see them), the port is opened overlapped
+ * and bound to an I/O completion port, and every read and write completes through
+ * GetQueuedCompletionStatus.
  * Closes on WM_CLOSE like any program.  Test tool only, not shipped. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
 
-static HANDLE port = INVALID_HANDLE_VALUE;
-static int n;
+static HANDLE port = INVALID_HANDLE_VALUE, iocp;
+static int n, dotnet;
+typedef BOOL (WINAPI *RW)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+typedef BOOL (WINAPI *GQCS)(HANDLE, LPDWORD, PULONG_PTR, LPOVERLAPPED *, DWORD);
+static RW pRead, pWrite;
+static GQCS pGqcs;
+
+/* one overlapped transfer, finished through the completion port */
+static DWORD io_iocp(int write, void *buf, DWORD len)
+{
+    OVERLAPPED ov, *got = 0;
+    DWORD k = 0;
+    ULONG_PTR key = 0;
+    memset(&ov, 0, sizeof ov);
+    if (!(write ? pWrite(port, buf, len, 0, &ov) : pRead(port, buf, len, 0, &ov)) && GetLastError() != ERROR_IO_PENDING)
+        return 0;
+    if (!pGqcs(iocp, &k, &key, &got, 2000)) return 0;
+    return k;
+}
 
 static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
 {
@@ -16,6 +37,11 @@ static LRESULT CALLBACK wp(HWND h, UINT m, WPARAM w, LPARAM l)
         char q[32], a[64];
         DWORD k = 0;
         sprintf(q, "*IDN? %d\r", n++);
+        if (dotnet) {
+            io_iocp(1, q, (DWORD)strlen(q));
+            io_iocp(0, a, sizeof a - 1);
+            return 0;
+        }
         WriteFile(port, q, (DWORD)strlen(q), &k, 0);
         ReadFile(port, a, sizeof a - 1, &k, 0);
         return 0;
@@ -40,12 +66,20 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE p, LPSTR cmd, int show)
     f = fopen(log, "a");
     if (f) { fprintf(f, "cmdline=[%s] cwd=[%s]\n", GetCommandLineA(), cwd); fclose(f); }
     if (cmd && *cmd) { sscanf(cmd, "%60s", com); }
+    dotnet = cmd && strstr(cmd, "dotnet") != 0;
+    {
+        HMODULE k = GetModuleHandleA("kernel32.dll");
+        pRead = (RW)(void *)GetProcAddress(k, "ReadFile");
+        pWrite = (RW)(void *)GetProcAddress(k, "WriteFile");
+        pGqcs = (GQCS)(void *)GetProcAddress(k, "GetQueuedCompletionStatus");
+    }
     {
         char dev[80];
         DCB d;
         COMMTIMEOUTS t = {50, 0, 300, 0, 300};
         sprintf(dev, "\\\\.\\%s", com);
-        port = CreateFileA(dev, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+        port = CreateFileA(dev, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, dotnet ? FILE_FLAG_OVERLAPPED : 0, 0);
+        if (dotnet && port != INVALID_HANDLE_VALUE) iocp = CreateIoCompletionPort(port, 0, 1, 0);
         if (port != INVALID_HANDLE_VALUE) {
             memset(&d, 0, sizeof d);
             d.DCBlength = sizeof d;
