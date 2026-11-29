@@ -288,8 +288,9 @@ int cmdRecord(const QStringList& args) {
                         {QStringLiteral("session"), rec.sessionFolder()}, {QStringLiteral("stats"), done.value(QStringLiteral("stats"))}});
     else {
         const QJsonObject s = done.value(QStringLiteral("stats")).toObject();
-        out(QStringLiteral("stopped: %1 bytes from the PC, %2 from the instrument, %3 marks, %4 stills; saved in %5")
-                .arg(s.value(QStringLiteral("bytes_a")).toInt()).arg(s.value(QStringLiteral("bytes_b")).toInt())
+        out(QStringLiteral("stopped: %1 bytes from %2 (a), %3 from %4 (b), %5 marks, %6 stills; saved in %7")
+                .arg(s.value(QStringLiteral("bytes_a")).toInt()).arg(tc.nameA)
+                .arg(s.value(QStringLiteral("bytes_b")).toInt()).arg(tc.nameB)
                 .arg(s.value(QStringLiteral("marks")).toInt()).arg(s.value(QStringLiteral("stills")).toInt()).arg(rec.projectFolder()));
     }
     return 0;
@@ -754,7 +755,7 @@ int cmdControl(const QString& cmd, const QStringList& args) {
         out(QStringLiteral("sync %1").arg(ans.value(QStringLiteral("sync")).toInt()));
     } else {
         const QJsonObject s = ans.value(QStringLiteral("stats")).toObject();
-        out(QStringLiteral("%1, %2 s; %3 bytes from the PC, %4 from the instrument, %5 marks, %6 syncs, %7 stills\n%8")
+        out(QStringLiteral("%1, %2 s; %3 bytes on line a, %4 on line b, %5 marks, %6 syncs, %7 stills\n%8")
                 .arg(ans.value(QStringLiteral("recording")).toBool() ? QStringLiteral("recording") : QStringLiteral("not recording"))
                 .arg(ans.value(QStringLiteral("elapsed_s")).toDouble(), 0, 'f', 1)
                 .arg(s.value(QStringLiteral("bytes_a")).toInt()).arg(s.value(QStringLiteral("bytes_b")).toInt())
