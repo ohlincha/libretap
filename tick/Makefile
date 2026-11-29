@@ -28,7 +28,7 @@ LDFLAGS := -nostdlib -mwindows -Wl,-e,_TickMain@0 $(OSVER) -Wl,--disable-dynamic
 LIBS := -lkernel32 -luser32 -lgdi32 -lcomdlg32
 DLLFLAGS := -shared -nostdlib -Wl,-e,_DllMain@12 -Wl,--kill-at $(OSVER) -s
 
-SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c
+SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c
 OBJ := $(SRC:src/%.c=$(B)/%.o) $(B)/tick.res.o $(B)/hook.res.o
 SOBJ := $(SRC:src/%.c=$(B)/screen/%.o) $(B)/screen/tick.res.o
 CFLAGS64 := -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
@@ -58,8 +58,8 @@ $(B)/TickEyes.exe: $(SOBJ)
 $(B)/TickHook64.dll: hook/tickhook.c src/ring.c src/rt.c src/ring.h src/rt.h | $(B)
 	$(CC64) $(CFLAGS64) -shared -nostdlib -Wl,-e,DllMain -s -o $@ hook/tickhook.c src/ring.c src/rt.c -lkernel32
 
-$(B)/TickHelper64.exe: helper/tickhelper64.c src/rt.c src/rt.h | $(B)
-	$(CC64) $(CFLAGS64) -nostdlib -mwindows -Wl,-e,HelperMain -s -o $@ helper/tickhelper64.c src/rt.c -lkernel32
+$(B)/TickHelper64.exe: helper/tickhelper64.c src/findscan.c src/findscan.h src/rt.c src/rt.h | $(B)
+	$(CC64) $(CFLAGS64) -nostdlib -mwindows -Wl,-e,HelperMain -s -o $@ helper/tickhelper64.c src/findscan.c src/rt.c -lkernel32
 
 src/tick.ico: tools/mkicon.py
 	python3 -I tools/mkicon.py $@
@@ -78,6 +78,8 @@ $(B)/Tick.exe: $(OBJ)
 
 check: $(B)/Tick.exe test
 	OBJDUMP=$(OBJDUMP) sh tools/check-imports.sh $(B)/Tick.exe $(B)/TickEyes.exe $(B)/TickHook.dll
+	OBJDUMP=$(OBJDUMP) OBJDUMP64=$(subst i686-,x86_64-,$(OBJDUMP)) sh tools/check-frames.sh $(B)/Tick.exe \
+	    $(B)/TickEyes.exe $(B)/TickHook.dll $(B)/TickHook64.dll $(B)/TickHelper64.exe
 
 test: | $(B)
 	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(B)/test_shortcuts tests/test_shortcuts.c src/lnk.c src/rt.c src/posix/desktop.c
@@ -92,7 +94,16 @@ clean:
 
 # test helpers for Wine runs (use the normal mingw C runtime; not shipped)
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
-            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/mklink.exe $(B)/lnkdump.exe
+            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/mklink.exe $(B)/lnkdump.exe \
+            $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe
+$(B)/findtest-stall.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
+	$(CC64) -O2 -DFS_TEST_STALL=4000 -o $@ tests/findtest.c src/findscan.c
+$(B)/stuckprobe.exe: tests/stuckprobe.c | $(B)
+	$(CC) -O2 -march=i486 $(OSVER) -o $@ tests/stuckprobe.c
+$(B)/findtest.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
+	$(CC) -O2 -march=i486 $(OSVER) -o $@ tests/findtest.c src/findscan.c
+$(B)/findtest64.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
+	$(CC64) -O2 -o $@ tests/findtest.c src/findscan.c
 $(B)/fakewinvendor.exe: tests/fakewinvendor.c | $(B)
 	$(CC) -O2 -mwindows -o $@ $<
 $(B)/fakewinvendor64.exe: tests/fakewinvendor.c | $(B)

@@ -1,12 +1,12 @@
 #!/bin/sh
-# Tick's "Start a program" under Wine (Xvfb): the program list (Start menu shortcut made with the
+# Tick's "Start a program" (Settings, the fallback to automatic finding) under Wine (Xvfb): the program list (Start menu shortcut made with the
 # system's IShellLink, installed-software entry, uninstaller left out), starting from the shortcut
 # (its arguments and Start-in folder), restarting a running program, Pick window + listening
 # without restarting, a shortcut given on the command line (= dropped onto Tick.exe), and a
 # shortcut dropped onto Tick's window (XDND from a test helper; Wine turns it into WM_DROPFILES).
 # Isolation: the Wine prefix has its own wineserver, so Tick sees only this test's programs.
 #   tests/wine-test-programs.sh WINVER SCRATCH        WINVER: winxp | win7 | win10
-# Needs: make all tools-test; a Wine (WINE=..., default ~/opt/wine-11.20-amd64-wow64/bin/wine),
+# Needs: make all tools-test (or TICK_BIN=folder with those .exe files); a Wine (WINE=..., default ~/opt/wine-11.20-amd64-wow64/bin/wine),
 # make linux-tools-test (xdnd_drop), xvfb-run, xdotool, python3.  Makes its own Wine prefix in SCRATCH (wineboot) and says so if Wine fails.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,7 +25,8 @@ fi
 "$WINESERVER" -k 2>/dev/null || true
 t="$WINEPREFIX/drive_c/tickp"
 rm -rf "$t"; mkdir -p "$t/work"
-for f in Tick.exe tickctl.exe fakewinvendor.exe mklink.exe lnkdump.exe; do cp "$here/build/$f" "$t/"; done
+bin=${TICK_BIN:-$here/build}
+for f in Tick.exe tickctl.exe fakewinvendor.exe mklink.exe lnkdump.exe; do cp "$bin/$f" "$t/"; done
 out="$S/$ver"; rm -rf "$out"; mkdir -p "$out"
 python3 -I "$here/tests/fake_instrument.py" "$S/com1-link" 400 > "$out/instrument.log" 2>&1 &
 inst=$!

@@ -623,7 +623,8 @@ static void net_emit(u16 type, int e, u32 call, u32 a, u32 b, const struct socka
 static void net_emit_bufs(u16 type, int e, u32 call, LPWSABUF b, DWORD nb, u32 total, u32 sent,
                           const struct sockaddr *peer, int peerlen)
 {
-    u8 tmp[4096];
+    u8 tmp[2048];               /* under a page: this runs on the vendor program's threads, and Tick is
+                                 * built without stack probes (a bigger frame can skip the guard page) */
     u32 used = 0, k;
     for (k = 0; k < nb && total; k++) {
         const u8 *p = (const u8 *)b[k].buf;

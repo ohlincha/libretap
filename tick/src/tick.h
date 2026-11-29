@@ -32,6 +32,8 @@ void listener_detach_all(void);         /* Tick is closing */
 const char *listener_status(void);      /* short text for the window */
 DWORD listener_pid(void);               /* process listened to, 0 if none */
 const char *listener_program(void);     /* its exe name */
+int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
+void listener_port_hint(const char *port);  /* finder.c, before attach_process: "COM1" or "" */
 
 /* ---- choosing the program (programs.c) ---- */
 void programs_dialog(HINSTANCE hi);     /* "Start a program..." */

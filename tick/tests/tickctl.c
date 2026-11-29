@@ -1,5 +1,5 @@
 /* tickctl.exe - test helper: drives a running Tick like an operator would.
- *   tickctl start|stop|mark [note]|sync|close|advanced
+ *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net
  * "close" also answers Tick's "Stop recording and close Tick?" with Yes.
  * No C runtime (like Tick), so it runs on Windows 95/98/2000/XP SP1 as well; a test tool, not shipped. */
 #include <windows.h>
@@ -34,6 +34,9 @@ static char *ctl_strstr(const char *h, const char *n)
 #define IDC_SYNC  103
 #define IDC_NOTE  104
 #define IDC_PROG  108
+#define IDC_ADV   109
+#define IDC_FSER  110           /* Serial / USB / Network boxes (Tick 0.7) */
+#define IDC_STARTPROG 1015      /* Settings: "Start a program..." */
 #define IDC_PLIST 1020
 #define IDC_PPICK 1022
 
@@ -55,8 +58,8 @@ static int ctl_main(int argc, char **argv)
     if (!w) { printf("Tick window not found\n"); return 1; }
     if (!strcmp(argv[1], "start") || !strcmp(argv[1], "stop")) {
         char t[32];
-        GetWindowTextA(GetDlgItem(w, IDC_START), t, sizeof t);
-        if ((!strcmp(argv[1], "start")) == (!strcmp(t, "Start")))
+        GetWindowTextA(GetDlgItem(w, IDC_START), t, sizeof t);    /* "Record" (Tick 0.7) or "Start", then "Stop" */
+        if ((!strcmp(argv[1], "start")) == (strcmp(t, "Stop") != 0))
             SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_START, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_START));
     } else if (!strcmp(argv[1], "mark")) {
         if (argc > 2) SetWindowTextA(GetDlgItem(w, IDC_NOTE), argv[2]);
@@ -69,7 +72,13 @@ static int ctl_main(int argc, char **argv)
     } else if (!strcmp(argv[1], "programs")) {   /* open Start a program, list it; with TEXT: choose that entry */
         HWND d, lb;
         int i, k, pick = -1;
-        PostMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_PROG, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_PROG));
+        if (GetDlgItem(w, IDC_PROG))            /* Tick 0.6: a button in the main window */
+            PostMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_PROG, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_PROG));
+        else {                                  /* Tick 0.7: Settings, "Start a program..." */
+            PostMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_ADV, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_ADV));
+            if (!(d = wait_dialog("Tick - Settings"))) { printf("no Settings dialog\n"); return 1; }
+            PostMessageA(d, WM_COMMAND, MAKEWPARAM(IDC_STARTPROG, BN_CLICKED), (LPARAM)GetDlgItem(d, IDC_STARTPROG));
+        }
         if (!(d = wait_dialog("Start a program"))) { printf("no Start a program dialog\n"); return 1; }
         lb = GetDlgItem(d, IDC_PLIST);
         k = (int)SendMessageA(lb, LB_GETCOUNT, 0, 0);
@@ -113,6 +122,19 @@ static int ctl_main(int argc, char **argv)
         char t[400];
         int id;
         for (id = 105; id <= 107; id++) { GetWindowTextA(GetDlgItem(w, id), t, sizeof t); printf("  %s\n", t); }
+    } else if (!strcmp(argv[1], "find")) {        /* tick the Serial / USB / Network boxes: find serial,usb,net */
+        static const char *names[3] = {"serial", "usb", "net"};
+        int i;
+        for (i = 0; i < 3; i++) {
+            HWND c = GetDlgItem(w, IDC_FSER + i);
+            int want = argc > 2 && strstr(argv[2], names[i]) != 0;
+            if (!c) { printf("no %s box\n", names[i]); return 1; }
+            if ((SendMessageA(c, BM_GETCHECK, 0, 0) == BST_CHECKED) != want) {
+                SendMessageA(c, BM_SETCHECK, want ? BST_CHECKED : BST_UNCHECKED, 0);
+                SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_FSER + i, BN_CLICKED), (LPARAM)c);
+            }
+            printf("  %s %s\n", names[i], want ? "on" : "off");
+        }
     } else if (!strcmp(argv[1], "sync")) {
         SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_SYNC, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_SYNC));
     } else if (!strcmp(argv[1], "close")) {

@@ -9,10 +9,18 @@
  *   TickHelper64.exe attach PID DLLPATH       running program: remote thread
  * Exit code 0 = done.  The helper does nothing else and exits at once; the
  * DLL then writes into the shared ring Tick created (same layout as 32-bit).
+ *   TickHelper64.exe find TICKPID              finding the program (finder.c): stays running;
+ *       for every line "scan" on stdin it looks at the system's handle table (findscan.c; a
+ *       32-bit process cannot read it reliably on 64-bit Windows) and answers on stdout:
+ *         hit PID PORT          a process holding a serial port (PORT "COM1", or "-")
+ *         denied PID            a process in this session it could not look into
+ *         done HANDLES FILES QUERIED MICROSECONDS STUCK      (or "fail")
+ *       Ends when stdin closes (Tick stopped looking, or Tick ended) or Tick's process ends.
  * No C runtime, like Tick. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "../src/rt.h"
+#include "../src/findscan.h"
 
 static const char *arg(const char *p, char *out, u32 cap)
 {
@@ -80,6 +88,56 @@ static u32 build_stub(u8 *s, u64 remote, const char *dll, u64 ret_rip, int threa
     return 256 + 16 + n + 1;
 }
 
+static void out(HANDLE o, const char *s)
+{
+    DWORD w;
+    WriteFile(o, s, (DWORD)strlen(s), &w, 0);
+}
+
+static u32 find_mode(u32 tick_pid)
+{
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), o = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE tick = OpenProcess(SYNCHRONIZE, FALSE, tick_pid);
+    char line[64];
+    u32 n = 0;
+    fs_hit hits[16];
+    if (!in || in == INVALID_HANDLE_VALUE || !o || o == INVALID_HANDLE_VALUE) return 2;
+    if (!fs_init()) { out(o, "fail\n"); return 10; }
+    fs_exclude(tick_pid);
+    for (;;) {
+        char c;
+        DWORD r = 0;
+        if (tick && WaitForSingleObject(tick, 0) == WAIT_OBJECT_0) return 0;
+        if (!ReadFile(in, &c, 1, &r, 0) || r != 1) return 0;          /* Tick closed the pipe */
+        if (c != '\n') { if (n + 1 < sizeof line) line[n++] = c; continue; }
+        line[n] = 0;
+        n = 0;
+        if (lstrcmpA(line, "scan")) continue;
+        {
+            fs_stats st;
+            int k, nh = fs_scan(hits, 16, &st);
+            sbuf b;
+            sb_init(&b, 512);
+            if (nh < 0) sb_str(&b, "fail\n");
+            else {
+                for (k = 0; k < nh; k++) {
+                    sb_str(&b, "hit "); sb_u32(&b, hits[k].pid); sb_putc(&b, ' ');
+                    sb_str(&b, hits[k].port[0] ? hits[k].port : "-"); sb_putc(&b, '\n');
+                }
+                for (k = 0; k < (int)st.ndenied; k++) { sb_str(&b, "denied "); sb_u32(&b, st.denied[k]); sb_putc(&b, '\n'); }
+                sb_str(&b, "done "); sb_u32(&b, st.handles);
+                sb_putc(&b, ' '); sb_u32(&b, st.files);
+                sb_putc(&b, ' '); sb_u32(&b, st.queried);
+                sb_putc(&b, ' '); sb_u32(&b, st.us);
+                sb_putc(&b, ' '); sb_u32(&b, st.stuck);
+                sb_putc(&b, '\n');
+            }
+            if (b.p) out(o, b.p);
+            sb_free(&b);
+        }
+    }
+}
+
 static u32 run(void)
 {
     char cmd[16], a[32], b[32], dll[MAX_PATH];
@@ -92,6 +150,7 @@ static u32 run(void)
     int inject;
 
     p = arg(p, cmd, sizeof cmd);
+    if (!lstrcmpA(cmd, "find")) { arg(p, a, sizeof a); return find_mode(num(a)); }
     inject = !lstrcmpA(cmd, "inject");
     if (!inject && lstrcmpA(cmd, "attach")) return 2;
     p = arg(p, a, sizeof a);

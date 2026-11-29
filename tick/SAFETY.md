@@ -1,8 +1,29 @@
 # Is it safe to run Tick on my instrument PC?
 
-Short answer: **recording the screen is very low risk**; **listening to the vendor program** ("Start a program...",
-"Pick window") puts a small piece of Tick inside that program, which is a real risk. This page says exactly what
-Tick does, what can go wrong and what you do then. It describes Tick 0.6.1.
+Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
+Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
+you do then. It describes Tick 0.7.0.
+
+## Automatic attaching (new in Tick 0.7.0; tested on real Windows XP and 10 in virtual machines, not yet on an instrument PC)
+
+In Tick 0.7.0 you only tick **Serial**, **USB** or **Network** (Serial is ticked by default) and press **Record**.
+While it records, Tick looks several times a second for a program that holds a port of that kind (for Serial: a
+COM port) and loads its listener into **whichever program that is**, as *Pick window* + *No* did before: into a
+program that is already running and working. Tick never starts, restarts or closes a program on its own, and it
+skips itself and Windows' own processes. If that program is closed, Tick looks again.
+
+The risk is the same as attaching by hand, but you no longer choose the program: if a helper, a service or an
+unexpected program holds the port, the listener goes into that one. It has been tested on real Windows XP (32-bit) and
+Windows 10 (64-bit) in virtual machines with a test instrument on COM1: a program reading the old synchronous way
+(found on COM1 whether it was started before or after Record) and a 64-bit program reading the .NET way (overlapped
+I/O and a completion port, started after Record). **It has not yet run on a real instrument PC with real vendor
+software.** If you do not want anything loaded into any program:
+
+- untick Serial, USB and Network (Tick then records the screen only), or better
+- use **TickEyes.exe**, the screen-only build (no boxes, no listener, nothing loaded into other programs), and
+- use the **hardware serial tap** on the laptop for the traffic: it is still the zero-risk option.
+
+Windows 95/98/ME cannot find the program automatically; there *Settings... > Start a program...* is the way.
 
 **On its first run next to a real instrument (2026-11-29, Windows 7, PerkinElmer software for a Lambda 750), the
 listener went wrong:** started from Tick 0.5.1, the vendor program could not acquire, and nothing was recorded;
@@ -15,13 +36,13 @@ instrument.
 
 ## Which way to use it
 
-- **For the screen only, use TickEyes.exe.** It is Tick without the listener: no DLL inside, no "Start a program...",
-  no attaching, nothing loaded into any other program. It takes screenshots and notes marks and syncs, so it cannot
+- **For the screen only, use TickEyes.exe.** It is Tick without the listener: no DLL inside, no Serial/USB/Network
+  boxes, no attaching, nothing loaded into any other program. It takes screenshots and notes marks and syncs, so it cannot
   disturb the vendor program the way the listener did. This is the safe default.
 - **To record the serial traffic, prefer a serial tap** (a cable on the laptop that only listens: LibreTap's guide
   *Serial tap: build guide*). It needs nothing on the instrument PC at all.
-- **Tick.exe's "Start a program..." is the deliberate choice** when the port traffic must come from the PC itself
-  (no tap possible, USB or network inside the PC). Use it when a failed measurement would not matter, and check that
+- **Tick.exe with a box ticked (or *Settings... > Start a program...*) is the deliberate choice** when the port
+  traffic must come from the PC itself (no tap possible, USB or network inside the PC). Use it when a failed measurement would not matter, and check that
   the vendor program still measures before relying on it. If it does not, close the program, start it normally
   without Tick, and use TickEyes plus a tap.
 - **If the program is already running**, Tick asks first, then closes it the way its own close button does (it
@@ -38,9 +59,9 @@ instrument.
   written by Tick.
 - Tick writes only into **its session folder**: `TickSessions\` next to `Tick.exe`. If it cannot write there, it
   says so and asks you to choose a folder; it never saves anywhere else on its own. Plus one file,
-  `Tick.ini` next to `Tick.exe`, and only when you press OK in *Settings...*. Tick reads (never changes) the Start
+  `Tick.ini` next to `Tick.exe`, when you press OK in *Settings...* or change the Serial/USB/Network boxes. Tick reads (never changes) the Start
 menu, the Desktop and the list of installed programs to show *Start a program...*.
-- With *Start a program...*, Tick also writes `TickHook.dll` (its listener) into the session folder's `tick\`
+- When it listens (automatic attaching, or *Start a program...*), Tick also writes `TickHook.dll` (its listener) into the session folder's `tick\`
   folder and loads it into the vendor program **while that program runs**. For a 64-bit vendor program (64-bit
   Windows only) it writes `TickHook64.dll` and a small `TickHelper64.exe` there instead; the helper runs for a
   moment to load the DLL and then exits. Nothing in the vendor program's folder is changed. Tick
@@ -108,8 +129,9 @@ listener adds only a memory copy to each serial call (not measured on an old PC)
 
 ## Network and USB
 
-When Tick listens to a program it also records the program's network connections and USB devices (Settings can
-leave either out). Tick still only watches: it never sends anything to the network or to a device, and it does not
+When Tick listens to a program it also records the program's network connections and USB devices: for a program
+Tick found, the kinds ticked in its window; for a program started from *Settings... > Start a program...*, all
+kinds. Tick still only watches: it never sends anything to the network or to a device, and it does not
 change the program's connections. The same rules as for serial ports apply (the real call first, results and
 errors unchanged, never waiting). Data the program sends over the network is in the session, so do not share a
 session if the program sends passwords or private data in plain text. *Tested under Wine* with 32- and 64-bit test
@@ -137,7 +159,7 @@ program went on). Not tested on a real old Linux instrument PC.
 2. **Start the program from its shortcut in Tick's list** (or Browse to the shortcut): Tick then uses the
    shortcut's arguments and "Start in" folder. Browsing to the `.exe` itself starts it without them.
 3. **Try it first on a measurement that does not matter**, ideally with the instrument idle or in a safe standby
-   state: start with screen recording only, then once with *Start a program...*.
+   state: start with screen recording only (nothing ticked, or TickEyes), then once with Serial ticked.
 4. **Keep the instrument's own stop and emergency controls in reach**, as always when running its software.
 5. Check there is free space on the stick (an hour of screen recording usually takes a few MB; much more if the
    screen changes all the time).
@@ -161,7 +183,8 @@ program went on). Not tested on a real old Linux instrument PC.
 | Several copies of the chosen program running: none restarted, a message instead | code review only |
 | Shells, consoles and launchers (sh, cmd.exe, env, nohup) never offered or restarted | partly: Xvfb (a menu entry run through sh); code review |
 | Program or shortcut dropped onto Tick's window | yes, Wine (Windows 7 mode) and Xvfb (Linux); not from a real file manager |
-| Real Windows 2000/XP/7/10/11, real vendor program, real instrument | **no** |
+| Automatic finding and attaching (Tick 0.7.0) | yes: real Windows XP SP1 32-bit and Windows 10 22H2 64-bit (VirtualBox, COM1 to a test instrument); Wine |
+| Real vendor program, real instrument | **no** (Windows 2000, 7 and 11 not tried) |
 | Windows 95/98 | no |
 | Slow PC (Pentium II) | no |
 

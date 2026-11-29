@@ -1,12 +1,16 @@
-/* tick.c - Tick's window: big clock, Start/Stop, Mark (+ note), Sync, status.
+/* tick.c - Tick's window: big clock, Serial/USB/Network boxes, Record/Stop, Mark (+ note), Sync, status.
  *
  * Tick runs on the instrument's own (old) PC next to the vendor program and
- * records the screen (and, with "Start a program...", the program's serial
- * port calls) into a session folder for LibreTap.  No installation, no
+ * records the screen, and finds and listens to the program that uses the
+ * serial port / USB device / network (finder.c), into a session folder for
+ * LibreTap.  The operator only ticks Serial / USB / Network and presses Record.  No installation, no
  * registry, nothing written outside the session folder (and Tick.ini when
  * the operator saves options). */
 #include "tick.h"
 #include "resource.h"
+#ifndef TICK_SCREEN_ONLY
+#include "finder.h"
+#endif
 #include <commdlg.h>
 #include <shellapi.h>
 
@@ -19,6 +23,9 @@
 #define IDC_STAT3  107
 #define IDC_PROG   108
 #define IDC_ADV    109
+#define IDC_FSER   110          /* what to record: serial / USB / network */
+#define IDC_FUSB   111
+#define IDC_FNET   112
 
 tick_cfg g_cfg;
 HWND g_hwnd;
@@ -27,7 +34,7 @@ int g_win9x;
 DWORD g_winver;
 
 static HINSTANCE hinst;
-static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3;
+static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3, h_fser, h_fusb, h_fnet;
 static HFONT f_clock, f_small, f_button, f_text;
 static int S100 = 100;                  /* DPI scale in percent */
 static char clock_text[32], last_msg[160];
@@ -39,10 +46,26 @@ static int pick_for_program;            /* 1: the picked program is to be listen
 static char ini_path[MAX_PATH];
 
 #define SC(v) ((v) * S100 / 100)
+#ifdef TICK_SCREEN_ONLY
+#define KINDS_H 0
+#else
+#define KINDS_H 24
+#endif
+#define CLIENT_H (324 + KINDS_H)
 
 static void update_status_later(void);
 
 /* ---------------- settings ---------------- */
+
+/* a program found by Tick: the listener records what the main window's boxes say (none ticked:
+ * everything); a program the operator started or picked: everything (tick_start_recording) */
+static void cfg_sync_kinds(void)
+{
+    int any = g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net;
+    g_cfg.rec_serial = !any || g_cfg.find_serial;
+    g_cfg.rec_usb = !any || g_cfg.find_usb;
+    g_cfg.rec_net = !any || g_cfg.find_net;
+}
 
 void cfg_load(void)
 {
@@ -57,9 +80,10 @@ void cfg_load(void)
     g_cfg.topmost = GetPrivateProfileIntA("tick", "on_top", 1, ini_path) != 0;
     g_cfg.copy_settings = GetPrivateProfileIntA("tick", "copy_settings", 1, ini_path) != 0;
     g_cfg.program_only = GetPrivateProfileIntA("tick", "program_windows_only", 0, ini_path) != 0;
-    g_cfg.rec_serial = GetPrivateProfileIntA("tick", "record_serial", 1, ini_path) != 0;
-    g_cfg.rec_net = GetPrivateProfileIntA("tick", "record_network", 1, ini_path) != 0;
-    g_cfg.rec_usb = GetPrivateProfileIntA("tick", "record_usb", 1, ini_path) != 0;
+    g_cfg.find_serial = GetPrivateProfileIntA("tick", "find_serial", 1, ini_path) != 0;
+    g_cfg.find_usb = GetPrivateProfileIntA("tick", "find_usb", 0, ini_path) != 0;
+    g_cfg.find_net = GetPrivateProfileIntA("tick", "find_net", 0, ini_path) != 0;
+    cfg_sync_kinds();
     if (g_cfg.interval_ms < 100) g_cfg.interval_ms = 100;
     if (g_cfg.interval_ms > 600000) g_cfg.interval_ms = 600000;
     if (g_cfg.full_every < 1) g_cfg.full_every = 1;
@@ -89,9 +113,9 @@ int cfg_save(void)
     ok = ok && put_int("on_top", (u32)g_cfg.topmost);
     ok = ok && put_int("copy_settings", (u32)g_cfg.copy_settings);
     ok = ok && put_int("program_windows_only", (u32)g_cfg.program_only);
-    ok = ok && put_int("record_serial", (u32)g_cfg.rec_serial);
-    ok = ok && put_int("record_network", (u32)g_cfg.rec_net);
-    ok = ok && put_int("record_usb", (u32)g_cfg.rec_usb);
+    ok = ok && put_int("find_serial", (u32)g_cfg.find_serial);
+    ok = ok && put_int("find_usb", (u32)g_cfg.find_usb);
+    ok = ok && put_int("find_net", (u32)g_cfg.find_net);
     return ok != 0;
 }
 
@@ -107,6 +131,35 @@ void tick_show_msg(const char *m) { show_msg(m); update_status_later(); }
 
 static void update_status(void);
 static void update_status_later(void) { if (g_hwnd) PostMessageA(g_hwnd, WM_TICK_LISTENER, 0, 0); }
+
+/* the third status field (two lines): what the finder and the listener are doing */
+static void status_line3(sbuf *b, int rec)
+{
+#ifdef TICK_SCREEN_ONLY
+    (void)rec;
+    sb_str(b, "TickEyes records the screen only.");
+#else
+    const char *fs = finder_status(), *ls = listener_status(), *p;
+    if (listener_running() && fs[0]) {         /* "Listening to X (process n) on COM1" + the byte counts */
+        sb_str(b, fs);
+        for (p = ls; *p && !(p[0] == '\r' && p[1] == '\n' && p[2] == 'L'); p++) ;
+        if (*p) sb_str(b, p);
+        else if (!session_active()) sb_str(b, " - paused, not recording");
+    } else if (listener_running()) sb_str(b, ls);             /* program, port, bytes */
+    else if (fs[0]) {
+        sb_str(b, fs);
+        if (listener_program()[0]) { sb_str(b, "\r\n"); sb_str(b, listener_status()); }   /* "X has ended." */
+    } else if (rec && listener_program()[0]) sb_str(b, listener_status());
+    else if (rec) sb_str(b, "Recording the screen only (Serial, USB, Network not ticked).");
+    else if (listener_program()[0]) sb_str(b, listener_status());
+    else if (g_win9x && (g_cfg.find_serial || g_cfg.find_usb))
+        sb_str(b, "Windows 95/98: Tick cannot find the program itself. Start it from Settings, "
+                  "\"Start a program\".");
+    else if (g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net)
+        sb_str(b, "Press Record. Tick finds the program that uses the instrument and listens to it.");
+    else sb_str(b, "Nothing ticked: Tick records the screen only.");
+#endif
+}
 
 static void update_status(void)
 {
@@ -137,25 +190,30 @@ static void update_status(void)
     sb_reset(&b);
     if (rec) { sb_str(&b, "Folder: "); sb_str(&b, session_dir()); }
     else if (session_dir()[0]) { sb_str(&b, "Last session: "); sb_str(&b, session_dir()); }
+    else if (g_cfg.dir[0]) { sb_str(&b, "Recordings go to: "); sb_str(&b, g_cfg.dir); }
+    else { sb_str(&b, "Recordings go to: "); sb_str(&b, g_exe_dir); sb_str(&b, "TickSessions"); }
     GetWindowTextA(h_stat2, ln, sizeof ln);
     if (lstrcmpA(ln, b.p)) SetWindowTextA(h_stat2, b.p);
 
+    sb_reset(&b);
+    status_line3(&b, rec);
     GetWindowTextA(h_stat3, ln, sizeof ln);
-    if (lstrcmpA(ln, listener_status())) SetWindowTextA(h_stat3, listener_status());
+    if (lstrcmpA(ln, b.p ? b.p : "")) SetWindowTextA(h_stat3, b.p ? b.p : "");
     sb_free(&b);
 }
 
 static void update_buttons(void)
 {
     int rec = session_active();
-    SetWindowTextA(h_start, rec ? "Stop" : "Start");
+    SetWindowTextA(h_start, rec ? "Stop" : "Record");
     EnableWindow(h_mark, rec);
     EnableWindow(h_sync, rec);
+    if (h_fser) { EnableWindow(h_fser, !rec); EnableWindow(h_fusb, !rec); EnableWindow(h_fnet, !rec); }
     InvalidateRect(g_hwnd, 0, FALSE);
     update_status();
 }
 
-static int start_recording(void);
+static int start_recording(int find);
 static int has_prefix_i(const char *s, const char *pre);
 
 /* Tick cannot write next to Tick.exe: the user chooses a folder (kept until Tick closes) */
@@ -199,12 +257,30 @@ static int ask_folder(char *out)
     if (!ok) out[0] = 0;
     return ok;
 }
-int tick_start_recording(void) { return start_recording(); }
+/* programs.c: the operator chose a program himself, so Tick does not look for one and records all
+ * it uses (serial, network, USB) */
+int tick_start_recording(void)
+{
+#ifndef TICK_SCREEN_ONLY
+    finder_stop();
+#endif
+    g_cfg.rec_serial = g_cfg.rec_usb = g_cfg.rec_net = 1;
+    return start_recording(0);
+}
 
-static int start_recording(void)
+#ifndef TICK_SCREEN_ONLY
+static int find_kinds(void)
+{
+    return (g_cfg.find_serial ? FIND_SERIAL : 0) | (g_cfg.find_usb ? FIND_USB : 0) | (g_cfg.find_net ? FIND_NET : 0);
+}
+#endif
+
+/* find: look for the program that uses the ticked kinds (finder.c) */
+static int start_recording(int find)
 {
     char err[200];
     if (session_active()) return 1;
+    if (find) cfg_sync_kinds();
     if (!session_start(err, sizeof err)) {
         /* not next to Tick.exe (write-protected stick, read-only folder): ask, never guess */
         if (g_cfg.dir[0] || !ask_folder(g_cfg.dir)) {
@@ -221,6 +297,11 @@ static int start_recording(void)
     rec_start_tick = GetTickCount();
     capture_start();
     listener_session_changed();
+#ifndef TICK_SCREEN_ONLY
+    if (find && find_kinds()) finder_start(find_kinds());
+#else
+    (void)find;
+#endif
     msg_until = 0;
     update_buttons();
     return 1;
@@ -228,6 +309,9 @@ static int start_recording(void)
 
 static void stop_recording(void)
 {
+#ifndef TICK_SCREEN_ONLY
+    finder_stop();
+#endif
     if (!session_active()) return;
     capture_stop();
     listener_session_changed();     /* drains what the listener still has, then pauses it */
@@ -317,18 +401,25 @@ static void create_controls(void)
     f_small = font(13, 0, "Arial");
     f_button = font(20, 1, "Arial");
     f_text = font(13, 0, "Arial");
-    h_start = mk("BUTTON", "Start", BS_PUSHBUTTON | WS_TABSTOP, 10, 92, 190, 48, IDC_START, f_button);
-    h_mark = mk("BUTTON", "Mark", BS_PUSHBUTTON | WS_TABSTOP, 208, 92, 88, 48, IDC_MARK, f_button);
-    h_sync = mk("BUTTON", "Sync", BS_PUSHBUTTON | WS_TABSTOP, 302, 92, 88, 48, IDC_SYNC, f_button);
-    mk("STATIC", "Note for the next mark (Enter = Mark):", SS_LEFT, 10, 148, 380, 16, -1, f_text);
-    h_note = mk("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 10, 165, 380, 22, IDC_NOTE, f_text);
-    h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194, 380, 16, IDC_STAT1, f_text);
-    h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211, 380, 16, IDC_STAT2, f_text);
-    h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228, 380, 32, IDC_STAT3, f_text);
+    int k = KINDS_H;            /* the Serial / USB / Network row above the buttons (not in TickEyes) */
 #ifndef TICK_SCREEN_ONLY
-    mk("BUTTON", "Start a program...", BS_PUSHBUTTON | WS_TABSTOP, 10, 264, 150, 26, IDC_PROG, f_text);
+    mk("STATIC", "Instrument on:", SS_LEFT, 10, 94, 110, 16, -1, f_text);
+    h_fser = mk("BUTTON", "Serial", BS_AUTOCHECKBOX | WS_TABSTOP, 124, 92, 70, 18, IDC_FSER, f_text);
+    h_fusb = mk("BUTTON", "USB", BS_AUTOCHECKBOX | WS_TABSTOP, 208, 92, 60, 18, IDC_FUSB, f_text);
+    h_fnet = mk("BUTTON", "Network", BS_AUTOCHECKBOX | WS_TABSTOP, 282, 92, 100, 18, IDC_FNET, f_text);
+    SendMessageA(h_fser, BM_SETCHECK, g_cfg.find_serial ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(h_fusb, BM_SETCHECK, g_cfg.find_usb ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(h_fnet, BM_SETCHECK, g_cfg.find_net ? BST_CHECKED : BST_UNCHECKED, 0);
 #endif
-    mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 264, 100, 26, IDC_ADV, f_text);
+    h_start = mk("BUTTON", "Record", BS_PUSHBUTTON | WS_TABSTOP, 10, 92 + k, 190, 48, IDC_START, f_button);
+    h_mark = mk("BUTTON", "Mark", BS_PUSHBUTTON | WS_TABSTOP, 208, 92 + k, 88, 48, IDC_MARK, f_button);
+    h_sync = mk("BUTTON", "Sync", BS_PUSHBUTTON | WS_TABSTOP, 302, 92 + k, 88, 48, IDC_SYNC, f_button);
+    mk("STATIC", "Note for the next mark (Enter = Mark):", SS_LEFT, 10, 148 + k, 380, 16, -1, f_text);
+    h_note = mk("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 10, 165 + k, 380, 22, IDC_NOTE, f_text);
+    h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194 + k, 380, 16, IDC_STAT1, f_text);
+    h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
+    h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);   /* 4 lines */
+    mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k, 100, 26, IDC_ADV, f_text);
     SendMessageA(h_note, EM_LIMITTEXT, 250, 0);
     note_proc = (WNDPROC)SetWindowLongA(h_note, GWL_WNDPROC, (LONG)(UINT_PTR)note_wndproc);
 }
@@ -499,13 +590,9 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
         CheckDlgButton(d, IDC_PROGONLY, g_cfg.program_only ? BST_CHECKED : BST_UNCHECKED);
 #ifndef TICK_SCREEN_ONLY
         CheckDlgButton(d, IDC_COPYSET, g_cfg.copy_settings ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_RECSER, g_cfg.rec_serial ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_RECNET, g_cfg.rec_net ? BST_CHECKED : BST_UNCHECKED);
-        CheckDlgButton(d, IDC_RECUSB, g_cfg.rec_usb ? BST_CHECKED : BST_UNCHECKED);
 #else
-        ShowWindow(GetDlgItem(d, IDC_RECSER), SW_HIDE);
-        ShowWindow(GetDlgItem(d, IDC_RECNET), SW_HIDE);
-        ShowWindow(GetDlgItem(d, IDC_RECUSB), SW_HIDE);
+        ShowWindow(GetDlgItem(d, IDC_STARTPROG), SW_HIDE);
+        ShowWindow(GetDlgItem(d, IDC_STARTPROGTXT), SW_HIDE);
         ShowWindow(GetDlgItem(d, IDC_COPYSET), SW_HIDE);
 #endif
         sb_init(&b, 300);
@@ -530,9 +617,6 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
             g_cfg.topmost = IsDlgButtonChecked(d, IDC_TOPMOST) == BST_CHECKED;
 #ifndef TICK_SCREEN_ONLY
             g_cfg.copy_settings = IsDlgButtonChecked(d, IDC_COPYSET) == BST_CHECKED;
-            g_cfg.rec_serial = IsDlgButtonChecked(d, IDC_RECSER) == BST_CHECKED;
-            g_cfg.rec_net = IsDlgButtonChecked(d, IDC_RECNET) == BST_CHECKED;
-            g_cfg.rec_usb = IsDlgButtonChecked(d, IDC_RECUSB) == BST_CHECKED;
 #endif
             g_cfg.program_only = IsDlgButtonChecked(d, IDC_PROGONLY) == BST_CHECKED;
             SetWindowPos(g_hwnd, g_cfg.topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
@@ -557,6 +641,10 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
             sb_free(&b);
             return TRUE;
         }
+        case IDC_STARTPROG:         /* the programs dialog opens from the main window, after this one */
+            EndDialog(d, IDCANCEL);
+            PostMessageA(g_hwnd, WM_COMMAND, MAKEWPARAM(IDC_PROG, BN_CLICKED), 0);
+            return TRUE;
         case IDC_PICKWIN:
             g_cfg.program_only = 1;
             EndDialog(d, IDCANCEL);
@@ -584,6 +672,9 @@ static int confirm_close(void)
 
 static void shutdown_all(void)
 {
+#ifndef TICK_SCREEN_ONLY
+    finder_stop();
+#endif
     listener_detach_all();
     stop_recording();
 }
@@ -622,13 +713,23 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         switch (LOWORD(w)) {
         case IDC_START:
             if (session_active()) stop_recording();
-            else start_recording();
+            else start_recording(1);
             SetFocus(h_note);
             return 0;
         case IDC_MARK: do_mark(); SetFocus(h_note); return 0;
         case IDC_SYNC: do_sync(); SetFocus(h_note); return 0;
 #ifndef TICK_SCREEN_ONLY
-        case IDC_PROG: programs_dialog(hinst); update_status(); return 0;
+        case IDC_PROG: programs_dialog(hinst); update_status(); return 0;   /* from Settings */
+        case IDC_FSER: case IDC_FUSB: case IDC_FNET: {
+            int on = SendMessageA((HWND)l, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (session_active()) return 0;
+            if (LOWORD(w) == IDC_FSER) { g_cfg.find_serial = on; put_int("find_serial", (u32)on); }
+            else if (LOWORD(w) == IDC_FUSB) { g_cfg.find_usb = on; put_int("find_usb", (u32)on); }
+            else { g_cfg.find_net = on; put_int("find_net", (u32)on); }
+            cfg_sync_kinds();
+            update_status();
+            return 0;
+        }
 #endif
         case IDC_ADV: DialogBoxParamA(hinst, MAKEINTRESOURCEA(IDD_ADV), h, adv_dlg, 0); update_status(); return 0;
         }
@@ -688,11 +789,11 @@ static void handle_cmdline(void)
     (void)err;
     while (*p) {
         p = skip_arg(p, a, sizeof a);
-        if (!lstrcmpiA(a, "/start") || !lstrcmpiA(a, "-start")) start_recording();
+        if (!lstrcmpiA(a, "/start") || !lstrcmpiA(a, "-start")) start_recording(1);
 #ifndef TICK_SCREEN_ONLY
         else if (!lstrcmpiA(a, "/run") || !lstrcmpiA(a, "-run")) {
             p = skip_arg(p, a, sizeof a);
-            if (a[0] && start_recording() && !launch_program(a, p, 0, err, sizeof err))
+            if (a[0] && tick_start_recording() && !launch_program(a, p, 0, err, sizeof err))
                 MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
             break;                  /* the rest are the program's arguments */
         }
@@ -751,6 +852,50 @@ static void warn_if_temp(void)
 
 /* ---------------- entry point (no C runtime) ---------------- */
 
+/* an error Tick did not expect: say so and leave tick-crash.txt next to Tick.exe (for the developers),
+ * instead of vanishing without a word */
+static LONG WINAPI crash_filter(EXCEPTION_POINTERS *x)
+{
+    static volatile LONG once;
+    char path[TICK_PATH + 32], mod[MAX_PATH];
+    sbuf b;
+    MEMORY_BASIC_INFORMATION mi;
+    UINT_PTR a = (UINT_PTR)x->ExceptionRecord->ExceptionAddress, base = 0;
+    HANDLE f;
+    DWORD w;
+    if (InterlockedExchange((LONG *)&once, 1)) return EXCEPTION_EXECUTE_HANDLER;
+    mod[0] = 0;
+    if (VirtualQuery((void *)a, &mi, sizeof mi) && mi.AllocationBase) {
+        base = (UINT_PTR)mi.AllocationBase;
+        if (!GetModuleFileNameA((HMODULE)mi.AllocationBase, mod, MAX_PATH)) mod[0] = 0;
+    }
+    sb_init(&b, 600);
+    sb_str(&b, TICK_NAME " stopped because of an unexpected error.\r\n\r\nerror 0x");
+    sb_hex32(&b, (u32)x->ExceptionRecord->ExceptionCode, 8);
+    sb_str(&b, " at 0x");
+    sb_hex32(&b, (u32)a, 8);
+    if (base) {
+        sb_str(&b, " (");
+        sb_str(&b, mod[0] ? mod : "?");
+        sb_str(&b, " + 0x");
+        sb_hex32(&b, (u32)(a - base), 1);
+        sb_putc(&b, ')');
+    }
+    if (x->ExceptionRecord->ExceptionCode == 0xC0000005u && x->ExceptionRecord->NumberParameters >= 2) {
+        sb_str(&b, x->ExceptionRecord->ExceptionInformation[0] ? ", writing 0x" : ", reading 0x");
+        sb_hex32(&b, (u32)x->ExceptionRecord->ExceptionInformation[1], 8);
+    }
+    sb_str(&b, "\r\nWindows 0x");
+    sb_hex32(&b, (u32)g_winver, 8);
+    sb_str(&b, "\r\n\r\nThe recording so far is kept. Please send tick-crash.txt (next to Tick.exe) to the LibreTap developers.\r\n");
+    copy_str(path, g_exe_dir, TICK_PATH);
+    lstrcatA(path, "tick-crash.txt");
+    f = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, b.p, b.len, &w, 0); CloseHandle(f); }
+    MessageBoxA(0, b.p, "Tick", MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 void __stdcall TickMain(void)
 {
     WNDCLASSA wc;
@@ -761,6 +906,7 @@ void __stdcall TickMain(void)
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
     hinst = GetModuleHandleA(0);
+    SetUnhandledExceptionFilter(crash_filter);
     g_winver = GetVersion();
     g_win9x = (g_winver & 0x80000000u) != 0;
     /* no "insert a disk" boxes if the USB stick is pulled */
@@ -789,7 +935,7 @@ void __stdcall TickMain(void)
     wc.lpszClassName = "TickRecorder";
     RegisterClassA(&wc);
 
-    r.left = 0; r.top = 0; r.right = SC(400); r.bottom = SC(300);
+    r.left = 0; r.top = 0; r.right = SC(400); r.bottom = SC(CLIENT_H);
     AdjustWindowRectEx(&r, style, FALSE, 0);
     if (!SystemParametersInfoA(SPI_GETWORKAREA, 0, &wa, 0)) {
         wa.left = wa.top = 0;

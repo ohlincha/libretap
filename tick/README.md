@@ -5,12 +5,13 @@ software and records what happens there into a session folder that LibreTap open
 
 - **the screen**: a screenshot every 0.5 s, of which only the parts that changed are stored (PNG); nothing is
   stored while the screen stands still, so an hour usually takes a few MB;
-- **what the vendor program does on its ports** (if you start the program from Tick): serial (COM) ports with their
-  settings, network connections (TCP/UDP: who it talks to and every byte), and USB/HID/vendor-driver devices
-  (transfers, reports, control requests, device I/O controls), with the time. There is nothing to choose: Tick
-  records whatever the program uses and says in plain words what it found ("VENDOR.EXE opened COM1: 9600 baud, 8N1,
+- **what the vendor program does on its ports**: serial (COM) ports with their settings, network connections
+  (TCP/UDP: who it talks to and every byte), and USB/HID/vendor-driver devices (transfers, reports, control
+  requests, device I/O controls), with the time. The only choice is how the instrument is connected: tick
+  **Serial**, **USB** or **Network** in Tick's window. Tick then finds the program that uses that kind of port by
+  itself and listens to it, and says in plain words what it found ("VENDOR.EXE opened COM1: 9600 baud, 8N1,
   hardware handshake (RTS/CTS)", "VENDOR.EXE connected to 192.168.0.20:5000 (TCP)", "VENDOR.EXE opened USB device
-  VID 0403 PID 6001"). *Advanced* can leave a kind out;
+  VID 0403 PID 6001");
 - **marks** (with a note) and **sync** presses, and the title of the active window.
 
 ![Tick recording (under Wine)](docs/tick-window.png)
@@ -20,28 +21,32 @@ for 32- and 64-bit vendor programs); Windows 95/98/ME and NT 4 are best effort. 
 [SAFETY.md](SAFETY.md) before using it next to an instrument.
 
 **Which file?** For the screen, use `TickEyes.exe` (about 50 kB, "eyes only"): Tick without the listener (no
-"Start a program...", no DLL at all), so it cannot disturb the vendor program. Capture serial traffic with a serial
-tap on the laptop. Use `Tick.exe` and *Start a program...* only when the traffic must be recorded on the PC itself,
-and when a disturbed measurement would not matter: on its first real run the listener stopped the vendor program
-from acquiring (see [SAFETY.md](SAFETY.md)).
+Serial/USB/Network boxes, no DLL at all), so it cannot disturb the vendor program. Capture serial traffic with a
+serial tap on the laptop. Use `Tick.exe` only when the traffic must be recorded on the PC itself, and when a
+disturbed measurement would not matter: on its first real run the listener stopped the vendor program from
+acquiring (see [SAFETY.md](SAFETY.md)).
 
 ## Use
 
 1. Copy `Tick.exe` to a USB stick (or any folder) and double-click it on the instrument PC. Get it from the
    [releases page](https://github.com/ohlincha/libretap/releases) (`Tick-…-Windows.zip`), or from LibreTap on
    your laptop: *Copy Tick to a USB stick…*.
-2. Press **Start**. Tick records into `TickSessions\` next to `Tick.exe`; the window shows the folder. If it
-   cannot write there (write-protected stick, read-only folder), it says so and asks you to choose a folder; it
-   never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the zip
-   (Tick warns if it runs from a temporary copy).
-3. **Optional, experimental:** press **Start a program...** and choose the program that talks to the instrument: from the
-   list (programs running now, Start menu and Desktop shortcuts, installed programs), with **Browse...** (a
-   program or a shortcut), or with **Pick window** (click its window). A program or shortcut can also be dropped
-   onto Tick's window. Tick starts it with the shortcut's arguments and *Start in* folder and records its ports
-   from the start. If the program is already running, Tick asks, then closes it (as its own close button does)
-   and starts it again. On Windows 2000 and later, *No* listens without restarting instead: port settings made
-   earlier are missed; Tick reads the current ones once. If several copies of the program are running, Tick
-   restarts none and asks you to close them first. Consoles and shells (cmd.exe, PowerShell) are never offered.
+2. Tick how the instrument is connected: **Serial** (on by default), **USB** or **Network** (more than one is
+   fine; none = screen only). Tick remembers the choice in `Tick.ini`.
+3. Press **Record**. Tick records the screen into `TickSessions\` next to `Tick.exe`; the window shows the
+   folder. If it cannot write there (write-protected stick, read-only folder), it says so and asks you to choose a
+   folder; it never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the
+   zip (Tick warns if it runs from a temporary copy). **Experimental:** while recording, Tick looks for the program
+   that holds a port of the ticked kind ("Waiting for a program to open a serial port...") and listens to it
+   ("Listening to VENDOR.EXE on COM1", then the byte counts). The program may be started before or after
+   Record; if it is closed, Tick looks again. Nothing else to choose.
+   **Fallback** (Windows 95/98/ME, where Tick cannot find the program itself, or if it does not find it):
+   *Settings... > Start a program...* and choose the program: from the list (programs running now, Start menu
+   and Desktop shortcuts, installed programs), with **Browse...**, or with **Pick window** (click its window).
+   A program or shortcut can also be dropped onto Tick's window. Tick starts it with the shortcut's arguments and
+   *Start in* folder and records all its ports from the start. If the program is already running, Tick asks,
+   then closes it (as its own close button does) and starts it again; on Windows 2000 and later, *No* listens
+   without restarting instead. Consoles and shells (cmd.exe, PowerShell) are never offered.
 4. Work as usual. Press **Mark** (or type a note and press Enter) at moments that matter: "integration time
    changed to 1 s". Press **Sync** when the laptop's LibreTap does too, or film Tick's clock with LibreTap's camera.
 5. Press **Stop**, close Tick, take the stick to the laptop and add the session folder in LibreTap.
@@ -51,15 +56,15 @@ so a camera photo of Tick's window ties the PC's time to the laptop's.
 
 Settings (*Settings...* or `Tick.ini` next to `Tick.exe`, section `[tick]`): `interval_ms` (500), `full_every` (60),
 `tile` (32), `cursor` (1), `window_titles` (1), `hide_tick_window` (1), `on_top` (1), `copy_settings` (1),
-`program_windows_only` (0).
+`program_windows_only` (0); the main window's boxes: `find_serial` (1), `find_usb` (0), `find_net` (0).
 
 By default the whole screen is recorded. *Settings... > Screenshots show only the vendor program's windows* keeps
 only the visible windows (including dialogs and pop-ups) of the program Tick started or listens to and paints the
-rest black, e.g. when other things on the screen must not be recorded. When Tick is not listening to a program,
-*Pick window* then asks you to click on the program's window. Windows of other programs that lie on top of the
+rest black, e.g. when other things on the screen must not be recorded. When Tick is not listening to a program
+(TickEyes, or nothing found), *Pick window* asks you to click on the program's window. Windows of other programs that lie on top of the
 vendor program's window are still visible inside its area.
 
-For scripts: `Tick.exe /start` starts recording at once; `Tick.exe /run C:\path\VENDOR.EXE [arguments]` starts
+For scripts: `Tick.exe /start` starts recording at once (and finding, as Record does); `Tick.exe /run C:\path\VENDOR.EXE [arguments]` starts
 recording and the program; `Tick.exe C:\path\Vendor.lnk` (or a program; also what Explorer passes when a file is
 dropped onto Tick.exe's icon) does the same as choosing it in *Start a program...*.
 
@@ -189,7 +194,7 @@ WINE=/path/to/wine tests/wine-test.sh win2k /tmp/tickwine     # end-to-end under
 WINE=/path/to/wine tests/wine-safety.sh win2k /tmp/tickwine   # worst cases (kill Tick, kill program, ...)
 WINE=/path/to/wine tests/wine-test64.sh win7 /tmp/tickwine    # 64-bit program, TickEyes, program-only capture
 WINE=/path/to/wine tests/wine-test-netusb.sh win7 /tmp/tickwine  # network + device listener, 32 and 64 bit
-WINE=/path/to/wine tests/wine-test-programs.sh win7 /tmp/tickwine  # Start a program: list, shortcut, restart, Pick window
+WINE=/path/to/wine tests/wine-test-programs.sh win7 /tmp/tickwine  # Settings > Start a program: list, shortcut, restart, Pick window
 tests/linux-test-programs.sh /tmp/ticklinux                     # the same for Linux (window and terminal)
 make test-usb     # USB decoding without hardware (native)
 ```
@@ -199,6 +204,18 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+Tick 0.7.0 (2026-11-29), the new window (Serial/USB/Network boxes, Record, *Start a program...* moved to
+Settings): under Wine (Windows 7 mode, Xvfb) the window and the Settings dialog were looked at, the boxes are
+saved in `Tick.ini` and are greyed out while recording, and `tests/wine-test-programs.sh` (all five ways of
+starting a program, now through Settings) passed. Automatic finding on real Windows (VirtualBox, COM1 connected to
+the test instrument): Windows XP SP1 32-bit, a program with synchronous reads found on COM1 when started before and
+after Record; Windows 10 22H2 64-bit (through TickHelper64.exe), the same program and a 64-bit program with
+.NET-style overlapped reads, both found on COM1. A scan of 47,000 handles takes about 27 ms; the finder waits 20
+times that between scans and stops scanning once it listens. The real-Windows run found two faults that Wine had
+hidden, both fixed: a thread stack frame larger than a page (Tick vanished at Record; `make check` now refuses
+such frames), and handles of Windows' own services whose queries never return, which stopped the whole search
+(those processes are skipped now). **Not yet run on a real instrument PC.**
 
 Tested (2026-11-27), choosing the program (Tick 0.5): shortcut reading on hand-made Windows 95, XP..11, network
 and %ProgramFiles% shortcuts, every truncation and every flipped byte (`make test`, address sanitizer), and on

@@ -20,6 +20,8 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
 int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
 { (void)pid; (void)name; copy_str(err, "TickEyes records the screen only.", errcap); return 0; }
 int listener_running(void) { return 0; }
+int listener_extract(int id, const char *name, char *path) { (void)id; (void)name; path[0] = 0; return 0; }
+void listener_port_hint(const char *port) { (void)port; }
 DWORD listener_pid(void) { return 0; }
 const char *listener_program(void) { return ""; }
 void listener_session_changed(void) {}
@@ -56,6 +58,10 @@ static void unlock(void) { LeaveCriticalSection(&lcs); }
 int listener_running(void) { return running; }
 const char *listener_status(void) { return status_text; }
 
+static char port_hint[16];              /* finder.c: COM name of the port the program already has open */
+
+void listener_port_hint(const char *port) { copy_str(port_hint, port ? port : "", sizeof port_hint); }
+
 static void set_status(void)
 {
     sbuf b;
@@ -65,7 +71,7 @@ static void set_status(void)
             if (ports_seen[0]) {
                 sb_str(&b, prog_name);
                 sb_str(&b, " opened ");
-                sb_str(&b, port_desc[0] ? port_desc : ports_seen);
+                sb_str(&b, port_desc[0] ? port_desc : !lstrcmpA(ports_seen, "COM?") ? "a serial port" : ports_seen);
                 if (rc.found[0]) sb_str(&b, "; also network/USB");
             } else sb_str(&b, rc.found);
             sb_str(&b, "\r\nListening: ");
@@ -81,7 +87,7 @@ static void set_status(void)
     } else if (prog_name[0]) {
         sb_str(&b, prog_name);
         sb_str(&b, " has ended.");
-    } else sb_str(&b, "Serial port too? Use \"Start a program...\" (recommended).");
+    }   /* nothing listened to yet: tick.c shows what the finder is doing */
     copy_str(status_text, b.p ? b.p : "", sizeof status_text);
     sb_free(&b);
 }
@@ -151,6 +157,7 @@ static void put_onoff(sbuf *b, const char *key, int on)
 
 static void record_to_event(const ring_rec *r, const u8 *p)
 {
+    const char *port;
     sbuf b;
     char id[16];
     u64 t = (r->flags & RECF_QPC) ? clock_qpc_to_us(r->t) : clock_ft_to_us(r->t);
@@ -165,8 +172,11 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         return;
     }
     if (!r->port[0]) { sb_free(&b); return; }
-    ensure_source(r->port);
-    src_id(id, r->port);
+    /* a port the program opened before Tick listened: the hook calls it "COM?"; the finder may know its name */
+    if (!lstrcmpA(r->port, "COM?") && port_hint[0]) port = port_hint;
+    else port = r->port;
+    ensure_source(port);
+    src_id(id, port);
     switch (r->type) {
     case REC_OPEN:
         ev_begin(&b, t, "open");
@@ -225,7 +235,7 @@ static void record_to_event(const ring_rec *r, const u8 *p)
             if (r->a) {                                     /* plain words for the window */
                 sbuf w;
                 sb_init(&w, 120);
-                sb_str(&w, r->port);
+                sb_str(&w, !lstrcmpA(port, "COM?") ? "serial port" : port);
                 sb_str(&w, ": ");
                 sb_u32(&w, d->BaudRate);
                 sb_str(&w, " baud, ");
@@ -430,6 +440,9 @@ static int extract_res(int id, const char *name, char *path)
 
 static int extract_dll(char *path) { return extract_res(IDR_HOOKDLL, "TickHook.dll", path); }
 
+/* for finder.c: TickHelper64.exe into <session>\tick\ */
+int listener_extract(int id, const char *name, char *path) { return extract_res(id, name, path); }
+
 /* ---------------- 64-bit Windows ---------------- */
 
 typedef BOOL (WINAPI *ISWOW64)(HANDLE, PBOOL);
@@ -565,6 +578,7 @@ static int make_ring(DWORD pid, int mode)
 static void start_reader(void)
 {
     DWORD id;
+    if (hthread_reader) CloseHandle(hthread_reader);   /* the previous program's reader, ended */
     stop_reader = 0;
     running = 1;
     set_status();
@@ -649,6 +663,7 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
     u32 machine = exe_machine(exe);
 
     if (running) { copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
+    port_hint[0] = 0;                   /* started by Tick: the hook sees the port being opened */
     x64 = machine == 0x8664;
     if (x64 && wow64(GetCurrentProcess()) != 1) {
         copy_str(err, "This is a 64-bit program, but this Windows is not 64-bit.", errcap);
