@@ -619,7 +619,57 @@ void programs_picked(DWORD pid)
     choose_running(pid, exe);
 }
 
-static void browse(HWND owner, const char *start_dir)
+static void browse_titled(HWND owner, const char *start_dir, const char *title);
+static void browse(HWND owner, const char *start_dir) { browse_titled(owner, start_dir, 0); }
+
+/* the one program file in an installed program's folder (uninstallers and setup left out), or 0 */
+static int single_exe(const char *dir, char *out)
+{
+    WIN32_FIND_DATAA fd;
+    sbuf pat;
+    HANDLE h;
+    int n = 0;
+    if (!dir || !dir[0]) return 0;
+    sb_init(&pat, MAX_PATH + 8);
+    sb_str(&pat, dir);
+    if (pat.len && pat.p[pat.len - 1] != '\\') sb_putc(&pat, '\\');
+    sb_str(&pat, "*.exe");
+    h = pat.p ? FindFirstFileA(pat.p, &fd) : INVALID_HANDLE_VALUE;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (contains_ci(fd.cFileName, "unins") || contains_ci(fd.cFileName, "setup") ||
+                contains_ci(fd.cFileName, "install") || contains_ci(fd.cFileName, "update")) continue;
+            if (++n == 1) {
+                copy_str(out, pat.p, MAX_PATH);
+                out[pat.len - 5] = 0;
+                if (lstrlenA(out) + lstrlenA(fd.cFileName) < MAX_PATH) lstrcatA(out, fd.cFileName);
+                else n = 99;
+            }
+        } while (n < 2 && FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    sb_free(&pat);
+    return n == 1;
+}
+
+/* an "Installed" entry: Windows does not say which .exe it starts */
+static void choose_installed(const prog_entry *e)
+{
+    char exe[MAX_PATH];
+    sbuf b;
+    if (single_exe(e->install_dir, exe)) { programs_open_file(exe); return; }
+    sb_init(&b, 600);
+    sb_str(&b, "Windows does not record which program file \"");
+    sb_str(&b, e->label);
+    sb_str(&b, "\" starts.\n\nIn the next window, choose its program file (.exe), or its shortcut on the Desktop or in the "
+           "Start menu. Tip: the program's shortcut (right-click, Properties) shows the file under Target.");
+    MessageBoxA(g_hwnd, b.p ? b.p : "Choose the program file (.exe).", "Tick", MB_OK | MB_ICONINFORMATION);
+    sb_free(&b);
+    browse_titled(g_hwnd, e->install_dir, "Choose the program file (.exe) that talks to the instrument");
+}
+
+static void browse_titled(HWND owner, const char *start_dir, const char *title)
 {
     OPENFILENAMEA ofn;
     char file[MAX_PATH];
@@ -630,7 +680,7 @@ static void browse(HWND owner, const char *start_dir)
     ofn.lpstrFilter = "Programs and shortcuts (*.exe, *.lnk)\0*.exe;*.lnk\0All files\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrTitle = "Program that talks to the instrument";
+    ofn.lpstrTitle = title ? title : "Program that talks to the instrument";
     ofn.lpstrInitialDir = start_dir && start_dir[0] ? start_dir : 0;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR | OFN_NODEREFERENCELINKS;
     if (GetOpenFileNameA(&ofn)) programs_open_file(file);
@@ -704,7 +754,7 @@ void programs_dialog(HINSTANCE hi)
         prog_entry e = ents[chosen];
         int i;
         if (e.running) { choose_running(e.pid, e.target); return; }
-        if (!e.target[0]) { browse(g_hwnd, e.install_dir); return; }   /* installed, .exe unknown: its folder */
+        if (!e.target[0]) { choose_installed(&e); return; }   /* installed, .exe unknown */
         /* the shortcut's program is running already: restart it (one copy only: never guess) */
         {
             DWORD pid;
