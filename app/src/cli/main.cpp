@@ -40,7 +40,7 @@ namespace {
 
 const char* const kUsage = R"(LibreTapCLI — record what old vendor software says to its instrument.
 
-  LibreTapCLI record [--a PORT --b PORT] [--baud N|auto] [--format 8N1] [--gap MS] [--names PC INSTR]
+  LibreTapCLI record [--a PORT --b PORT] [--baud N|auto] [--format 8N1] [--gap MS] [--names PC,INSTR]
                      [--camera ID|auto|none] [--every S] [--demo] [--out DIR] [--name NAME] [--note TEXT]
                      [--usb-pico PORT [--usb-speed full|low]] [--ethernet IFACE|auto [--instrument-ip IP]]
                      [--seconds S]           record until `stop`, Ctrl-C or --seconds (no window needed)

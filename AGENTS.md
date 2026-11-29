@@ -69,7 +69,7 @@ LibreTapCLI match A B [--save] | decode-usb DUMP | pcap FILE
 
 1. **Before**: ask what the instrument is, how it connects (RS-232, USB, Ethernet), what the vendor software is.
    `LibreTapCLI ports --json` to see what is plugged in. With a camera: `LibreTapCLI camera` until it says "Text
-   readable" (`camera optimise`; ask the operator to move the camera closer or square to the screen if not). For RS-232, `guess` the baud rate while the software talks.
+   readable" (`camera optimise`; ask the operator to move the camera closer or square to the screen if not). For RS-232, start `record --baud auto` before the instrument and the vendor software are switched on (the connect handshake happens once; a `guess` run first would swallow it), and check which adapter carries which side from the traffic (leads get swapped).
 2. **Record**: `LibreTapCLI record … &` (or the operator presses Record in the window). Ask the operator to change
    **one setting at a time** in the vendor software. Before each change: `LibreTapCLI mark "integration time 1 s → 2 s"`
    (the operator can also press Mark / the space bar). Ask them to save the vendor software's result file for each
