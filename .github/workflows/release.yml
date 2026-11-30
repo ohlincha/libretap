@@ -276,6 +276,9 @@ jobs:
         run: |
           cp src/firmware/pico-usb-sniffer/bin/UsbSnifferStream.uf2 files/
           cp src/docs/hardware/*.pdf files/
+          cp src/AGENTS.md files/LibreTap-AGENTS.md
+          cp src/docs/FORMAT.md files/LibreTap-FORMAT.md
+          cp src/docs/PROTOCOL-FORMAT.md files/LibreTap-PROTOCOL-FORMAT.md
       - name: Create or update the release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
