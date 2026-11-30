@@ -29,13 +29,17 @@ struct Msg {
     QString family;                // link + direction + kind of message
     QString text;                  // in words (textView, or the USB request's name)
     bool control = false;          // a USB control transfer
+    QString kind;                  // the source's kind: serial-tap, api-serial, ethernet, usb-pico, …
 };
 
 bool looksText(const QByteArray& b);
 QString familyKey(const QByteArray& b);   // "MEAS?", "SET INT", "IO L", "0x80 (16 bytes)"
-// Roles follow the recording's sides (a = PC); where the timing says the other side asks the questions
-// (its messages are answered quickly, the other side's are followed by a pause), the roles of that link are
-// swapped and a sentence saying so goes to *notes.
+// A message in a command grammar ("SYST:STAT?", "REG:SCAN:DATA?", "*IDN?"): only the controlling side sends these.
+bool commandShaped(const QByteArray& b);
+// Roles follow the recording's sides (a = PC). Sources that record the direction themselves (Tick, network, USB)
+// are never turned round. A serial tap's lines are swapped only on evidence: the content (one side sends
+// command-shaped messages, the other does not) or a Tick source that carried the same bytes. Timing alone is
+// reported, not acted on. Sentences go to *notes.
 std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* notes = nullptr);
 
 struct ExchangeGroup {
@@ -90,8 +94,9 @@ struct KeyFrame {
     QStringList reasons;           // "mark 3: integration 1 s", "SET INT changed (PC → Instrument)"
     QString file;                  // exported picture
 };
-// Pictures shortly after a mark or a change in the traffic (a message family whose content changed), at most one
-// per 2 s; exported as PNG into dir (when not empty).
+// Pictures shortly after a mark or a change in the traffic (a command family whose content changed), at most one
+// per 2 s; exported as PNG into dir (when not empty). Families that change on most occurrences (20 or more of
+// them, changing at least every other time) are telemetry, not settings, and are left out.
 std::vector<KeyFrame> keyFrames(const Project& p, const Timeline& tl, const std::vector<Msg>& msgs, const QString& dir);
 
 // Folder for an assistant or a person: index.md, traffic.txt, exchanges.txt, hints.txt, diffs between marks,

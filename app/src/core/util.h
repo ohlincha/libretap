@@ -27,4 +27,25 @@ QString workspaceDir();
 
 QString recorderName();           // "LibreTap 0.1.0"
 
+// What a stream of bytes from one serial line looks like: traffic (text, or 7-bit text with a parity bit read as
+// 8N1) or noise. A floating input or electrical pickup gives runs of 0x00 and 0xFF/0xFE/…/0x80 (a spike read as a
+// start bit followed by ones, or a framing error, which the serial driver delivers as 0x00); a quiet RS-232 line
+// that is wired right gives nothing at all.
+struct ByteLook {
+    qint64 bytes = 0;
+    double text = 0;               // printable, tab, CR, LF and the usual framing characters STX ETX EOT ENQ ACK NAK
+    double glitch = 0;             // 0x00, 0xFF, 0xFE, 0xFC, 0xF8, 0xF0, 0xE0, 0xC0, 0x80
+    int distinct = 0;
+    int common = -1;               // the most common byte value
+    char parity = 0;               // 'O' or 'E': 7 data bits + parity seen through 8N1 (same frame length)
+    double text7 = 0;              // text score of the 7 data bits
+    bool noise() const;            // a floating input or pickup, not traffic
+    double score() const;          // how much it looks like traffic, 0..1
+    QString format() const;        // "8N1", "7O1" or "7E1"
+    QString describe() const;      // "725509 bytes, all 0xFF"
+};
+ByteLook lookAt(const QByteArray& b);
+// "line a: 725509 bytes, all 0xFF: a floating input or electrical pickup, not traffic. …"
+QString noiseSentence(const QString& line, const ByteLook& l);
+
 }  // namespace lt

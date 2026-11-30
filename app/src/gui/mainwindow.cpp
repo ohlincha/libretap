@@ -1043,12 +1043,16 @@ void MainWindow::findSpeed() {
     pd.setWindowTitle(QStringLiteral("Find speed"));
     pd.setMinimumDuration(0);
     int k = 0;
-    const BaudGuess g = guessBaud({portA_, portB_}, 1.5, [&](int b) {
+    pd.setMaximum(int(commonBauds().size()) * 2);   // a second sweep when the first is not sure
+    const BaudGuess g = guessBaudChecked({portA_, portB_}, 1.5, [&](int b) {
         pd.setValue(k++);
         pd.setLabelText(QStringLiteral("Listening at %1 baud… keep the vendor software talking to the instrument.").arg(b));
     });
     pd.close();
-    if (g.baud) settings().setValue(QStringLiteral("baud"), g.baud);
+    if (g.baud) {
+        settings().setValue(QStringLiteral("baud"), g.baud);
+        settings().setValue(QStringLiteral("format"), g.format);
+    }
     refreshConnections();
     QMessageBox::information(this, QStringLiteral("Find speed"), g.sentence);
 }

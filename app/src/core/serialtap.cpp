@@ -121,6 +121,8 @@ bool SerialTapSource::start(SessionWriter* writer, QString* error) {
     chunks_ = 0;
     impossible_[0] = impossible_[1] = 0;
     impossibleSaid_[0] = impossibleSaid_[1] = 0;
+    seen_[0].clear(), seen_[1].clear();
+    noiseSaid_[0] = noiseSaid_[1] = false;
     if (!openLines(error)) return false;
     lastIn_[0] = lastIn_[1] = wallNow();   // the input was cleared when the ports opened
     budget_[0] = budget_[1] = 512;
@@ -140,10 +142,27 @@ bool SerialTapSource::start(SessionWriter* writer, QString* error) {
     return true;
 }
 
+void SerialTapSource::checkNoise(int dir, const QByteArray& in, double now) {
+    if (noiseSaid_[dir] || seen_[dir].size() >= 65536) return;
+    seen_[dir] += in.left(65536 - seen_[dir].size());
+    if (seen_[dir].size() < 256) return;
+    const ByteLook l = lookAt(seen_[dir]);
+    if (!l.noise()) {
+        if (seen_[dir].size() >= 4096) noiseSaid_[dir] = true, seen_[dir].clear();   // plainly traffic: stop looking
+        return;
+    }
+    noiseSaid_[dir] = true;
+    emit recorded(w_->event(now, QStringLiteral("status"),
+                            {{QStringLiteral("text"), noiseSentence(QStringLiteral("line %1 (%2 side)").arg(dir ? QLatin1Char('b') : QLatin1Char('a'))
+                                                                        .arg(dir ? c_.nameB : c_.nameA), l)},
+                             {QStringLiteral("problem"), QStringLiteral("noise")}, {QStringLiteral("line"), dir ? QStringLiteral("b") : QStringLiteral("a")}}));
+}
+
 void SerialTapSource::bytesIn(int dir, const QByteArray& in) {
     if (!w_ || in.isEmpty()) return;
     QByteArray data = in;
     const double now = wallNow();
+    checkNoise(dir, in, now);
     if (c_.line.baud > 0) {
         // a running budget of what the wire can have carried (25 % extra for timing jitter), never more than a
         // tty buffer (4 kB) plus one second of the line: bytes beyond it cannot have come over the line.  A burst
@@ -164,11 +183,16 @@ void SerialTapSource::bytesIn(int dir, const QByteArray& in) {
             impossible_[dir] += extra.size();
             if (now - impossibleSaid_[dir] > 5) {
                 impossibleSaid_[dir] = now;
+                // a floating input (all 0xFF or 0x00) also comes faster than the line: say which it is
+                const bool floating = lookAt(extra).noise();
                 emit recorded(w_->event(now, QStringLiteral("status"),
                     {{QStringLiteral("text"), QStringLiteral("%1 bytes on the %2 side arrived faster than %3 baud can carry them: not "
-                                                              "real traffic (a driver or adapter fault), set aside in %4 and left out")
+                                                              "real traffic (%5), set aside in %4 and left out")
                                                   .arg(extra.size()).arg(dir ? c_.nameB : c_.nameA).arg(c_.line.baud)
-                                                  .arg(dir ? QStringLiteral("raw/impossible_b.bin") : QStringLiteral("raw/impossible_a.bin"))}}));
+                                                  .arg(dir ? QStringLiteral("raw/impossible_b.bin") : QStringLiteral("raw/impossible_a.bin"),
+                                                       floating ? QStringLiteral("%1, i.e. a floating input or pickup: check the lead "
+                                                                                 "and the pinout").arg(lookAt(extra).describe())
+                                                                : QStringLiteral("a driver or adapter fault"))}}));
             }
         }
         lastIn_[dir] = now;
@@ -243,9 +267,70 @@ QJsonObject BaudGuess::toJson() const {
     QJsonArray r;
     for (const Row& x : rows)
         r.append(QJsonObject{{QStringLiteral("baud"), x.baud}, {QStringLiteral("bytes"), double(x.bytes)},
-                             {QStringLiteral("text_fraction"), x.text}, {QStringLiteral("sample"), textView(x.sample)}});
-    return {{QStringLiteral("baud"), baud}, {QStringLiteral("sure"), sure}, {QStringLiteral("sentence"), sentence},
-            {QStringLiteral("rates"), r}};
+                             {QStringLiteral("text_fraction"), x.text}, {QStringLiteral("noise"), x.look.noise()},
+                             {QStringLiteral("format"), x.look.format()}, {QStringLiteral("sample"), textView(x.sample)}});
+    return {{QStringLiteral("baud"), baud}, {QStringLiteral("sure"), sure}, {QStringLiteral("noise"), noise},
+            {QStringLiteral("format"), format}, {QStringLiteral("confidence"), confidence},
+            {QStringLiteral("sentence"), sentence}, {QStringLiteral("rates"), r}};
+}
+
+void judgeBaud(BaudGuess* g) {
+    const BaudGuess::Row* best = nullptr;
+    qint64 noiseBytes = 0, anyBytes = 0;
+    const BaudGuess::Row* loudestNoise = nullptr;
+    for (const auto& r : g->rows) {
+        anyBytes += r.bytes;
+        if (r.look.noise()) {
+            noiseBytes += r.bytes;
+            if (!loudestNoise || r.bytes > loudestNoise->bytes) loudestNoise = &r;
+            continue;
+        }
+        if (r.bytes < 8) continue;
+        if (!best || r.look.score() > best->look.score() || (r.look.score() == best->look.score() && r.bytes > best->bytes)) best = &r;
+    }
+    g->baud = 0, g->sure = false, g->noise = false, g->confidence = 0, g->format = QStringLiteral("8N1");
+    if (best && best->look.score() > 0.9) {
+        g->baud = best->baud;
+        g->sure = true;
+        g->format = best->look.format();
+        g->confidence = best->look.score();
+        g->sentence = best->look.parity
+                          ? QStringLiteral("The link talks at %1 baud, %2: 7 data bits with %3 parity (readable text in the 7 bits, "
+                                           "the 8th bit is the parity; confidence %4 %).")
+                                .arg(g->baud).arg(g->format, best->look.parity == 'O' ? QStringLiteral("odd") : QStringLiteral("even"))
+                                .arg(int(g->confidence * 100))
+                          : QStringLiteral("The link talks at %1 baud (readable text, 8N1; confidence %2 %).").arg(g->baud).arg(int(g->confidence * 100));
+    } else if (best) {
+        g->baud = best->baud;
+        g->confidence = best->look.score();
+        g->sentence = QStringLiteral("No clear text at any speed: the protocol may be binary. %1 baud is the best guess (confidence "
+                                     "%2 %); check the vendor software's settings if you can.").arg(g->baud).arg(int(g->confidence * 100));
+    } else if (loudestNoise) {
+        g->noise = true;
+        g->sentence = QStringLiteral("Only noise arrived (at %1 baud: %2): a floating input or electrical pickup, not traffic, so "
+                                     "there is no speed to find. Check that the leads are connected and that these pins carry "
+                                     "RS-232 (a quiet RS-232 line that is wired right gives 0 bytes).")
+                          .arg(loudestNoise->baud).arg(loudestNoise->look.describe());
+    } else {
+        g->sentence = QStringLiteral("Nothing arrived. Let the vendor software talk to the instrument while the speed is being found.");
+    }
+}
+
+BaudGuess guessBaudChecked(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
+    BaudGuess g = guessBaud(ports, seconds, progress);
+    if (g.sure || !g.baud) return g;
+    const BaudGuess again = guessBaud(ports, seconds, progress);
+    if (again.baud == g.baud) return g;
+    BaudGuess none = again;
+    none.baud = 0;
+    none.confidence = 0;
+    none.sentence = again.baud ? QStringLiteral("No consistent rate: the first listen pointed at %1 baud, the second at %2. That is "
+                                                "what noise or pickup does; real traffic gives the same rate every time. Check the "
+                                                "wiring, then run LibreTapCLI guess while the vendor software talks.")
+                                     .arg(g.baud).arg(again.baud)
+                               : QStringLiteral("No consistent rate: %1 baud the first time, nothing usable the second (%2)")
+                                     .arg(g.baud).arg(again.sentence);
+    return none;
 }
 
 BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
@@ -277,31 +362,10 @@ BaudGuess guessBaud(const QStringList& ports, double seconds, const std::functio
             loop.exec();
             for (auto& p : open) data += p->readAll();
         }
-        qint64 text = 0;
-        for (char c : data) {
-            const unsigned char x = static_cast<unsigned char>(c);
-            if ((x >= 32 && x < 127) || x == 9 || x == 10 || x == 13) ++text;
-        }
-        g.rows.push_back({b, data.size(), data.isEmpty() ? 0.0 : double(text) / data.size(), data.left(40)});
+        const ByteLook look = lookAt(data);
+        g.rows.push_back({b, data.size(), look.parity ? look.text7 : look.text, data.left(40), look});
     }
-    const BaudGuess::Row* best = nullptr;
-    for (const auto& r : g.rows) {
-        const double score = r.bytes >= 8 ? r.text : -1;
-        if (!best || score > (best->bytes >= 8 ? best->text : -1) ||
-            (score == (best->bytes >= 8 ? best->text : -1) && r.bytes > best->bytes))
-            best = &r;
-    }
-    if (best && best->bytes >= 8 && best->text > 0.9) {
-        g.baud = best->baud;
-        g.sure = true;
-        g.sentence = QStringLiteral("The link talks at %1 baud (readable text, 8N1 assumed; try 7E1 if odd characters appear).").arg(g.baud);
-    } else if (best && best->bytes >= 8) {
-        g.baud = best->baud;
-        g.sentence = QStringLiteral("No clear text at any speed: the protocol may be binary. %1 baud is the best guess; "
-                                    "check the vendor software's settings if you can.").arg(g.baud);
-    } else {
-        g.sentence = QStringLiteral("Nothing arrived. Let the vendor software talk to the instrument while the speed is being found.");
-    }
+    judgeBaud(&g);
     return g;
 }
 

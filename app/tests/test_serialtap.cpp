@@ -93,6 +93,40 @@ private slots:
         QVERIFY(QFile::exists(rec.projectFolder() + QStringLiteral("/project.json")));
     }
 
+    void floatingInputIsCalledNoise() {
+        // the FTIR bench's I/O socket: 0xFF over and over on one lead, nothing on the other
+        Pty a, b;
+        QVERIFY(a.open() && b.open());
+        QTemporaryDir ws;
+        Recorder rec;
+        RecordOptions o;
+        o.workspace = ws.path();
+        o.tapConfig.portA = a.path;
+        o.tapConfig.portB = b.path;
+        QString err;
+        QVERIFY2(rec.start(o, &err), qPrintable(err));
+        QStringList statuses;
+        connect(&rec, &Recorder::recorded, this, [&](const QJsonObject& e) {
+            if (e.value(QStringLiteral("kind")).toString() == QLatin1String("status")) statuses << e.value(QStringLiteral("text")).toString();
+        });
+        wait(100);
+        for (int i = 0; i < 4; ++i) {
+            a.write(QByteArray(100, char(0xFF)));
+            wait(150);
+        }
+        const QString folder = rec.sessionFolder();
+        rec.stop();
+        const QString all = statuses.join(QLatin1Char('\n'));
+        QVERIFY2(all.contains(QStringLiteral("floating input")), qPrintable(all));
+        QVERIFY(all.contains(QStringLiteral("all 0xFF")));
+        QVERIFY(!all.contains(QStringLiteral("line b")));   // the quiet lead is not noise
+        Session s;
+        QVERIFY(Session::load(folder, &s, &err));
+        int noise = 0;
+        for (const Event& e : s.events) noise += e.kind == QLatin1String("status") && e.str("problem") == QLatin1String("noise");
+        QCOMPARE(noise, 1);   // said once, and kept in the recording
+    }
+
     void listenOnly() {
         // nothing may ever be written to the tap's ports: the master side must stay silent
         Pty a, b;

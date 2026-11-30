@@ -5,6 +5,7 @@
 #include <QJsonDocument>
 #include <QSettings>
 
+#include <bitset>
 #include <chrono>
 #include <cmath>
 
@@ -77,5 +78,66 @@ QString workspaceDir() {
 }
 
 QString recorderName() { return QStringLiteral("LibreTap " LIBRETAP_VERSION); }
+
+namespace {
+bool textByte(unsigned x) { return (x >= 32 && x < 127) || x == 9 || x == 10 || x == 13 || (x >= 2 && x <= 6) || x == 0x15; }
+bool glitchByte(unsigned x) {
+    return x == 0 || x == 0xFF || x == 0xFE || x == 0xFC || x == 0xF8 || x == 0xF0 || x == 0xE0 || x == 0xC0 || x == 0x80;
+}
+}  // namespace
+
+ByteLook lookAt(const QByteArray& b) {
+    ByteLook l;
+    l.bytes = b.size();
+    if (b.isEmpty()) return l;
+    qint64 count[256] = {};
+    qint64 text = 0, glitch = 0, text7 = 0, high = 0, odd = 0;
+    for (char c : b) {
+        const unsigned x = static_cast<unsigned char>(c);
+        ++count[x];
+        text += textByte(x);
+        glitch += glitchByte(x);
+        text7 += textByte(x & 0x7F) || (x & 0x7F) == 0;   // NUL is a normal framing byte in 7-bit protocols
+        high += (x & 0x80) != 0;
+        odd += std::bitset<8>(x).count() & 1;
+    }
+    const double n = double(b.size());
+    l.text = text / n;
+    l.glitch = glitch / n;
+    l.text7 = text7 / n;
+    qint64 most = 0;
+    for (int v = 0; v < 256; ++v) {
+        l.distinct += count[v] > 0;
+        if (count[v] > most) most = count[v], l.common = v;
+    }
+    // 7 data bits + a parity bit read as 8N1: the 8th bit is set on a good share of the bytes and always makes the
+    // number of ones odd (7O1) or even (7E1). Plain 8-bit ASCII has the 8th bit clear: no parity seen.
+    if (b.size() >= 16 && high >= n * 0.1 && l.text7 >= 0.9) {
+        if (odd >= n * 0.97) l.parity = 'O';
+        else if (n - odd >= n * 0.97) l.parity = 'E';
+    }
+    return l;
+}
+
+bool ByteLook::noise() const { return bytes >= 8 && ((glitch >= 0.85 && distinct <= 12) || glitch >= 0.97); }
+
+double ByteLook::score() const { return noise() ? 0 : parity ? text7 : text; }
+
+QString ByteLook::format() const { return parity ? QStringLiteral("7%1%2").arg(QLatin1Char(parity)).arg(1) : QStringLiteral("8N1"); }
+
+QString ByteLook::describe() const {
+    if (!bytes) return QStringLiteral("no bytes");
+    const QString hex = QStringLiteral("0x%1").arg(common, 2, 16, QLatin1Char('0')).toUpper().replace(QStringLiteral("0X"), QStringLiteral("0x"));
+    if (distinct == 1) return QStringLiteral("%1 bytes, all %2").arg(bytes).arg(hex);
+    if (glitch >= 1) return QStringLiteral("%1 bytes, all 0x00/0xFF-like (mostly %2)").arg(bytes).arg(hex);
+    return QStringLiteral("%1 bytes, %2 % of them 0x00/0xFF-like (mostly %3)").arg(bytes).arg(int(glitch * 100)).arg(hex);
+}
+
+QString noiseSentence(const QString& line, const ByteLook& l) {
+    return QStringLiteral("%1: %2: a floating input or electrical pickup, not traffic. Check that the lead is connected, and "
+                          "that these pins of this port really carry RS-232 (a quiet RS-232 line that is wired right gives "
+                          "0 bytes). `LibreTapCLI guess` while the vendor software talks tells you more.")
+        .arg(line, l.describe());
+}
 
 }  // namespace lt

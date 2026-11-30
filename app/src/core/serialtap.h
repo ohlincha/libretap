@@ -14,6 +14,7 @@
 
 #include "chunker.h"
 #include "source.h"
+#include "util.h"
 
 class QSerialPort;
 
@@ -72,6 +73,10 @@ private:
     qint64 impossible_[2] = {0, 0};
     double impossibleSaid_[2] = {0, 0};
     QFile quarantine_[2];
+    // what each line delivered so far (kept and set aside), up to 64 kB, to tell a floating input from traffic
+    QByteArray seen_[2];
+    bool noiseSaid_[2] = {false, false};
+    void checkNoise(int dir, const QByteArray& in, double now);
 };
 
 // FTDI adapters hold received bytes up to 16 ms by default, which blurs the timing between the two lines. Returns
@@ -79,18 +84,28 @@ private:
 QString latencyHint(const QString& port);
 
 // Finds the baud rate by listening at each common rate in turn while the link is busy and scoring how much of what
-// arrives looks like text (serialtap.py guess). Binary protocols score low everywhere: then `sure` is false.
+// arrives looks like text (serialtap.py guess), 8N1 or 7 data bits with parity (7O1/7E1 have the same frame length
+// as 8N1, so they are told apart from the 8th bit). Noise (a floating input, pickup: 0x00/0xFF-like bytes) never
+// counts as traffic. Binary protocols score low everywhere: then `sure` is false.
 struct BaudGuess {
     int baud = 0;
     bool sure = false;
+    bool noise = false;            // only noise arrived: wiring or pinout, not a speed problem
+    QString format = QStringLiteral("8N1");
+    double confidence = 0;         // 0..1: the best rate's traffic score
     QString sentence;              // plain words for the operator
     QJsonObject toJson() const;
-    struct Row { int baud; qint64 bytes; double text; QByteArray sample; };
+    struct Row { int baud; qint64 bytes; double text; QByteArray sample; ByteLook look; };
     std::vector<Row> rows;
 };
 // Listens `seconds` per rate on all the ports together (both tap lines). Runs an event loop; progress gets the
 // rate being tried.
 BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int baud)>& progress = {});
+// The verdict from rows already listened to (guessBaud's second half; for tests).
+void judgeBaud(BaudGuess* g);
+// guessBaud, and when the answer is not sure, a second sweep: a rate found both times is kept, two different rates
+// give "no consistent rate" (baud 0).
+BaudGuess guessBaudChecked(const QStringList& ports, double seconds, const std::function<void(int baud)>& progress = {});
 const std::vector<int>& commonBauds();
 
 }  // namespace lt
