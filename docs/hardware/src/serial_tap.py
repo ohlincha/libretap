@@ -220,11 +220,9 @@ def build():
 <figure>{overview()}<figcaption>Figure 1. The finished tap in use. The PC and the instrument keep talking through the pass-through; leads X and Y copy each direction to one USB adapter each.</figcaption></figure>
 <h3>How it works</h3>
 <p>RS-232 uses one wire per direction: DB-9 pin 3 carries what the PC sends, pin 2 what it receives; pin 5 is ground.
-That is the <b>standard</b> assignment, and the tap is wired for it: a null-modem cable or a gender changer only swaps
-which lead hears which direction (LibreTap works out from the content which lead is the PC). It does <b>not</b> fit a
-link that puts its data on other pins. Some vendors sell a model-locked cable with its own pinout (Shimadzu's
-UV-2101PC/UV-3101PC cable 220-92134-01, "not compatible with other UV-Vis units"); on such a link this tap sits on two
-dead wires. For an unknown pinout use the breakout tap (all nine pins on a header, leads moved by hand).
+A PC's serial port always uses this assignment, so <b>insert the tap at the PC's COM port</b>, between the port and
+the cable; a null-modem cable or a gender changer further along does not matter there (LibreTap works out from the
+content which lead is the PC).
 The tap is a short extension cable (all nine pins straight through) with two extra leads. Lead X connects pin 3 to the
 receive pin (2) of adapter X; lead Y connects pin 2 to the receive pin of adapter Y. Nothing is connected to the
 adapters' transmit pin (3), so the laptop cannot put anything on the line.</p>
@@ -372,8 +370,9 @@ are the wrong way round, press <b>Swap sides</b>.</li>
 <tr><td>Vendor software no longer reaches the instrument</td><td>pass-through: missing pin, bridge, or a handshake pin not through</td><td>Repeat test 5, rows 1–2. All nine pins must pass.</td></tr>
 <tr><td>Plug does not fit the COM port or the cable</td><td>connector gender</td><td>DB-9 gender changer (male–male or female–female).</td></tr>
 <tr><td>No data on one side</td><td>lead wiring, or the PC's port is not the one in use</td><td>Repeat test 5, rows 3–5. Check which COM port the software uses.</td></tr>
-<tr><td>Find speed: 0 bytes at every rate while the vendor software is talking</td><td><b>The leads are not on the data lines.</b> Real RS-232 traffic gives bytes at every rate, readable or not.</td><td>The link does not use pins 2 and 3 (non-standard cable), or the software is not using this cable. Use the breakout tap to find the pins.</td></tr>
-<tr><td>Only 0x00 and one or two other values (0xE0, 0xFF…), arriving in regular bursts</td><td>electrical pickup on an unconnected lead, not traffic</td><td>Same as above: wrong pins. A different "speed" each time you try is the giveaway.</td></tr>
+<tr><td>Find speed: 0 bytes at every rate while the vendor software is talking</td><td><b>The listening leads are not connected to the link.</b> Real RS-232 traffic gives bytes at every rate, readable or not.</td><td>Self-test below. Then check that the tap sits at the COM port the software uses.</td></tr>
+<tr><td>Only 0x00 and one or two other values (0xE0, 0xFF…), arriving in regular bursts</td><td>electrical pickup on an input connected to nothing (a driven RS-232 line does not pick up)</td><td>Same: a broken joint or lead. A different "speed" each time you try is the giveaway.</td></tr>
+<tr><td>Self-test (no instrument, no multimeter)</td><td colspan="2">Plug a third USB–RS-232 adapter into the tap's female end and send a line of text from the laptop: one listening adapter must show it. Move the third adapter to the male end (gender changer): the other one must show it. A silent side is a fault in that lead.</td></tr>
 <tr><td>Data, but unreadable</td><td>wrong speed or format</td><td>LibreTap: Find speed. Common: 9600, 19200, 4800; 8N1, or <b>7 data bits with parity</b> — 7O1 and 7E1 are a whole frame of ASCII with the 8th bit used for parity, and a tap set to 8N1 shows them as text with random high bits.</td></tr>
 <tr><td>Both sides show the same data</td><td>X and Y both on the same signal</td><td>Check: X pin 2 ↔ tap 3, Y pin 2 ↔ tap 2.</td></tr>
 <tr><td>Adapter not listed in LibreTap (Linux)</td><td>no permission for serial ports</td><td><code>sudo usermod -aG dialout $USER</code>, then log out and in.</td></tr>
