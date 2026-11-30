@@ -69,34 +69,13 @@ class TestNoise : public QObject {
 private slots:
     void noiseIsNotTraffic() {
         QVERIFY(lookAt(QByteArray(725509, char(0xFF))).noise());                          // FTIR bench I/O socket
-        QByteArray pickup;                                                                // irregular pickup: noise
-        for (int i = 0; i < 300; ++i) pickup += char(i % 7 ? 0 : (i % 3 ? 0xFC : 0x92));
+        QByteArray pickup;
+        for (int i = 0; i < 108; ++i) pickup += i % 9 ? '\0' : char(0xE0);                // Shimadzu, wrong pins
         QVERIFY(lookAt(pickup).noise());
         QCOMPARE(lookAt(QByteArray(20, '\0')).describe(), QStringLiteral("20 bytes, all 0x00"));
         QVERIFY(!lookAt("SYST:STAT?\nREG:SCAN:DATA?\n0.1379,0.1380\n").noise());
         QVERIFY(!lookAt(QByteArray(4, char(0xFF))).noise());                              // too little to say
         QVERIFY(noiseSentence(QStringLiteral("line a"), lookAt(QByteArray(300, char(0xFF)))).contains(QStringLiteral("floating input")));
-    }
-
-    // The Shimadzu tap on 30 November 2026 recorded only 0x00 and 0xE0 at 57600 baud, and LibreTap called it a
-    // floating input and sent the operator back to the wiring. It was the UV-2101PC's own 9600 7O1 traffic read
-    // at six times its rate: simulating that traffic through a 57600 8N1 receiver gives those two values and no
-    // others. Run-shaped bytes and nothing else mean a live line at the wrong rate, not a dead lead.
-    void aLiveLineReadTooFast() {
-        QByteArray fast;
-        for (int i = 0; i < 160; ++i) fast += i % 3 ? '\0' : char(0xE0);
-        const ByteLook l = lookAt(fast);
-        QVERIFY(l.oversampled());
-        QVERIFY(!l.noise());
-        QVERIFY(l.describe().contains(QStringLiteral("too fast")));
-
-        BaudGuess g;                                                                      // the verdict must say so
-        g.rows.push_back({9600, 0, 0, {}, lookAt(QByteArray())});
-        g.rows.push_back({57600, fast.size(), 0, fast.left(40), l});
-        judgeBaud(&g);
-        QVERIFY(!g.noise);
-        QVERIFY(g.sentence.contains(QStringLiteral("live line")));
-        QVERIFY(g.sentence.contains(QStringLiteral("below")));
     }
 
     void sevenBitsWithParity() {

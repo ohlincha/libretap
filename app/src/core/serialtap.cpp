@@ -309,19 +309,8 @@ void judgeBaud(BaudGuess* g) {
     } else if (best) {
         g->baud = best->baud;
         g->confidence = best->look.score();
-        // A live line read far too fast gives run-shaped bytes at the high rates. That is a rate problem, not a
-        // wiring one, and saying "check the leads" here is what cost the Shimadzu session on 30 November.
-        const BaudGuess::Row* over = nullptr;
-        for (const auto& r : g->rows)
-            if (r.look.oversampled() && (!over || r.baud < over->baud)) over = &r;
-        if (over)
-            g->sentence = QStringLiteral("There is traffic on the line, but no rate here decoded it: at %1 baud it reads as %2, "
-                                         "which is what a slower line looks like. The leads are on a live line - try rates below "
-                                         "%3 baud, or a format this does not try (5 or 6 data bits, 2 stop bits).")
-                              .arg(over->baud).arg(over->look.describe()).arg(over->baud);
-        else
-            g->sentence = QStringLiteral("No clear text at any speed: the protocol may be binary. %1 baud is the best guess (confidence "
-                                         "%2 %); check the vendor software's settings if you can.").arg(g->baud).arg(int(g->confidence * 100));
+        g->sentence = QStringLiteral("No clear text at any speed: the protocol may be binary. %1 baud is the best guess (confidence "
+                                     "%2 %); check the vendor software's settings if you can.").arg(g->baud).arg(int(g->confidence * 100));
     } else if (loudestNoise) {
         g->noise = true;
         g->sentence = QStringLiteral("Only noise arrived (at %1 baud: %2): a floating input or electrical pickup, not traffic, so "
@@ -378,9 +367,6 @@ static void describeLeads(BaudGuess* g, const QStringList& ports, const std::vec
         if (lead.bytes == 0)
             lines << QStringLiteral("%1 (%2): nothing arrived - either a quiet line or a pin that carries no RS-232.")
                          .arg(lead.name, lead.port);
-        else if (lead.look.oversampled())
-            lines << QStringLiteral("%1 (%2): %3 - this lead is on a live line; the rate is wrong, not the pin.")
-                         .arg(lead.name, lead.port, lead.look.describe());
         else if (lead.look.noise())
             lines << noiseSentence(lead.name + " (" + lead.port + ")", lead.look);
         else
