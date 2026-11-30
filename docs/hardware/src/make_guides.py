@@ -29,6 +29,12 @@ try:
 except ImportError:
     pass
 
+try:
+    import line_check  # noqa: E402
+    GUIDES["line-check.html"] = line_check.build
+except ImportError:
+    pass
+
 out_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for name, fn in GUIDES.items():
     with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
