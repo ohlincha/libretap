@@ -23,6 +23,12 @@ try:
 except ImportError:
     pass
 
+try:
+    import breakout_tap  # noqa: E402
+    GUIDES["breakout-tap-build.html"] = breakout_tap.build
+except ImportError:
+    pass
+
 out_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for name, fn in GUIDES.items():
     with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
