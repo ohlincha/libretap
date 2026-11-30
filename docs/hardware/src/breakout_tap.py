@@ -104,7 +104,7 @@ def build():
     b = []
     b.append(f"""<section class="first">
 <h1>Breakout tap: build guide</h1>
-<p class="sub">All nine pins of a DB-9 link on a pin header, so LibreTap's listening leads (and a scope probe) can be
+<p class="sub">All nine pins of a DB-9 link on a pin header, so LibreTap's listening leads (and a logic analyser) can be
 moved from pin to pin without soldering. For links whose pinout or signalling is not known.</p>
 <figure>{overview()}<figcaption>Figure 1. The breakout tap in use. All nine pins pass straight through; each also
 reaches a header pin. Plugs X and Y have short jumper leads instead of fixed wiring.</figcaption></figure>
@@ -117,7 +117,7 @@ with Tick, but the tap never saw it. Its cable uses a non-standard pinout.</li>
 bench's <code>I/O</code> D-sub. Pins 2/3 gave only <code>0xFF</code>, so the signals are on other pins, or are not
 RS-232 at all.</li>
 </ul>
-<p>With this breakout you can listen on any pin, and measure each pin with a multimeter or the scope, to find out
+<p>With this breakout you can listen on any pin, and measure each pin with a multimeter or a logic analyser, to find out
 which pins carry what.</p>
 <p class="note">Time: about 2 hours. Uses the connectors from the second serial-tap kit. Not yet tested on a real
 instrument.</p>
@@ -140,8 +140,8 @@ It finds ground and the signal pins in minutes and tests the build.</td></tr>
 </table>
 <p><b>Tools:</b> as for the serial tap: iron with stand, rosin-core solder, stripper or knife, side cutters, helping
 hand, masking tape and a pen.</p>
-<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the vendor: the Hantek
-DSO-2250 scope and its probes.</p>
+<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the vendor: a logic analyser with
+analogue inputs and ±25 V tolerance, e.g. Saleae Logic 8 (cheap 0–5 V clones are damaged by RS-232).</p>
 <div class="note">Soldering basics, joint pictures and the DB-9 solder-side pin drawings are in the serial-tap build
 guide (pages 3–4); the same rules apply here.</div>
 <figure>{svg(1000, 40, legend_ribbon(40, 26, size=16, dx=104))}<figcaption>Ribbon colour code: core <i>n</i> for pin
@@ -219,7 +219,7 @@ or open a status window).</p>
 <li><b>−3 to −12 V idle, and the reading flickers while talking:</b> an RS-232 data line. A data pin idles negative.</li>
 <li><b>+3 to +12 V steady:</b> an RS-232 control line (RTS, DTR …): no data.</li>
 <li><b>0 to 5 V, two pins that flicker together:</b> probably a differential pair (RS-422/485) or logic-level signals:
-the RS-232 adapters can't read these. Use the scope (section 6).</li>
+the RS-232 adapters can't read these. Use the logic analyser (section 6).</li>
 </ul>
 <p>Send a photo of the filled table: that decides the next step.</p>
 </section>""")
@@ -243,20 +243,21 @@ all one value (<code>00</code>, <code>FF</code>, <code>E0</code>), the lead is o
 not RS-232. Move it; don't record noise.</div>
 </section>""")
     b.append("""<section>
-<h2>6. FTIR bench: look with the scope</h2>
-<p>The multimeter shows which pins are alive; the scope shows what kind of signal it is, which decides what listener
-to build. Hantek DSO-2250 with its probe set to ×10 (switch on the probe and in the software), DC coupling.</p>
+<h2>6. FTIR bench: look with a logic analyser</h2>
+<p>The multimeter shows which pins are alive; a logic analyser shows what kind of signal it is, which decides what
+listener to build. Saleae Logic 8 (inputs tolerate ±25 V; each channel also records an analogue trace), with its
+software Logic 2 on the laptop.</p>
 <ol class="steps">
 <li>Breakout between the grey cable and the bench's <code>I/O</code> socket. the vendor software closed while plugging, then started
 again: it must still reach the bench.</li>
-<li>Probe ground clip on the ground pin (step 4), or the D-sub's thumb screw. Laptop on battery.</li>
-<li>Probe tip on each header pin in turn. Start at 2 V/div and 100 µs/div, trigger <i>Auto</i>. Then, on pins that
-move, trigger <i>Normal</i> on a rising edge and zoom in until single bits are visible.</li>
+<li>The analyser's ground lead on the ground pin (step 4). Laptop on battery.</li>
+<li>Channels 0–7 on header pins 1–4 and 6–9 (one each; pin 5 is ground). In Logic 2 enable the analogue view for
+every channel, set the digital threshold to 1.8 V, and record about 10 s.</li>
 <li>While watching, make the vendor software talk: check the instrument status, or start a short measurement.</li>
 <li>For each pin, note: idle level, low and high level, the shortest pulse (one bit), whether it moves only when the vendor software
 acts or all the time (a clock does). Take a screenshot of each active pin.</li>
 <li>Look for pairs that move as mirror images of each other (one goes up exactly when the other goes down): that is a
-differential pair. Two probes at once (CH1 and CH2) show it directly.</li>
+differential pair. The analogue traces show it directly.</li>
 </ol>
 <table>
 <tr><th>Pin</th><th>Idle</th><th>Low / high</th><th>Shortest pulse</th><th>Moves when</th><th>Mirror of pin</th></tr>
@@ -267,8 +268,9 @@ differential pair. Two probes at once (CH1 and CH2) show it directly.</li>
 <tr><td>9</td><td></td><td></td><td></td><td></td><td></td></tr>
 </table>
 <p><b>What it tells us:</b> ±5–12 V single lines: RS-232 on other pins (section 5 records it). 0/5 V or mirror-image
-pairs: a receive-only RS-422 listener or a logic analyser, chosen from the pulse width. Nothing moves at all: the data
-goes another way, and Tick's interface-card mode is the route. Send the table and screenshots.</p>
+pairs: a receive-only RS-422 listener (two USB RS-422 receivers), or the logic analyser itself for other signalling.
+Save the Logic 2 capture (.sal) and send it. Nothing moves at all: the data
+goes another way, and Tick's interface-card mode is the route. Send the table and the capture.</p>
 <div class="warn"><b>Bench safety.</b> The FTIR bench has a HeNe reference laser, a vacuum pump and a hot source.
 None of this work opens the bench or changes its settings: only the cable at the <code>I/O</code> socket is touched.
 Do not probe inside the bench or the PC.</div>

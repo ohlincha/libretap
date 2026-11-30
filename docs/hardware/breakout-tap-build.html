@@ -39,7 +39,7 @@ figcaption { font-size: 9pt; color: #444; margin-top: 1mm; }
 <body>
 <section class="first">
 <h1>Breakout tap: build guide</h1>
-<p class="sub">All nine pins of a DB-9 link on a pin header, so LibreTap's listening leads (and a scope probe) can be
+<p class="sub">All nine pins of a DB-9 link on a pin header, so LibreTap's listening leads (and a logic analyser) can be
 moved from pin to pin without soldering. For links whose pinout or signalling is not known.</p>
 <figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" font-family="DejaVu Sans, Arial, sans-serif"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#444"/></marker></defs><rect x="8" y="60" width="178" height="90" rx="8" fill="#f1f4f6" stroke="#6b7177" stroke-width="1.6"/><text x="97.0" y="105.0" font-size="17" text-anchor="middle" font-weight="bold" fill="#1d1d1d" >PC / card</text><text x="97.0" y="125.0" font-size="15" text-anchor="middle" font-weight="normal" fill="#444" >its cable</text><rect x="822" y="60" width="170" height="90" rx="8" fill="#f1f4f6" stroke="#6b7177" stroke-width="1.6"/><text x="907.0" y="105.0" font-size="17" text-anchor="middle" font-weight="bold" fill="#1d1d1d" >Instrument</text><text x="907.0" y="125.0" font-size="15" text-anchor="middle" font-weight="normal" fill="#444" >D-sub socket</text><rect x="200" y="75" width="64" height="60" rx="8" fill="#5c6670" stroke="#333"/><text x="232" y="112" font-size="22" text-anchor="middle" font-weight="bold" fill="#fff" >F</text><line x1="186" y1="105" x2="200" y2="105" stroke="#444" stroke-width="3"/><line x1="264" y1="86.0" x2="400" y2="86.0" stroke="#7b4a2a" stroke-width="3.4"/><line x1="600" y1="86.0" x2="736" y2="86.0" stroke="#7b4a2a" stroke-width="3.4"/><line x1="264" y1="90.2" x2="400" y2="90.2" stroke="#d32f2f" stroke-width="3.4"/><line x1="600" y1="90.2" x2="736" y2="90.2" stroke="#d32f2f" stroke-width="3.4"/><line x1="264" y1="94.4" x2="400" y2="94.4" stroke="#f08c00" stroke-width="3.4"/><line x1="600" y1="94.4" x2="736" y2="94.4" stroke="#f08c00" stroke-width="3.4"/><line x1="264" y1="98.6" x2="400" y2="98.6" stroke="#f2c618" stroke-width="3.4"/><line x1="600" y1="98.6" x2="736" y2="98.6" stroke="#f2c618" stroke-width="3.4"/><line x1="264" y1="102.8" x2="400" y2="102.8" stroke="#2e8b3d" stroke-width="3.4"/><line x1="600" y1="102.8" x2="736" y2="102.8" stroke="#2e8b3d" stroke-width="3.4"/><line x1="264" y1="107.0" x2="400" y2="107.0" stroke="#1f6fd1" stroke-width="3.4"/><line x1="600" y1="107.0" x2="736" y2="107.0" stroke="#1f6fd1" stroke-width="3.4"/><line x1="264" y1="111.2" x2="400" y2="111.2" stroke="#7b3fb0" stroke-width="3.4"/><line x1="600" y1="111.2" x2="736" y2="111.2" stroke="#7b3fb0" stroke-width="3.4"/><line x1="264" y1="115.4" x2="400" y2="115.4" stroke="#9a9a9a" stroke-width="3.4"/><line x1="600" y1="115.4" x2="736" y2="115.4" stroke="#9a9a9a" stroke-width="3.4"/><line x1="264" y1="119.6" x2="400" y2="119.6" stroke="#ffffff" stroke-width="3.4"/><line x1="600" y1="119.6" x2="736" y2="119.6" stroke="#ffffff" stroke-width="3.4"/><rect x="400" y="50" width="200" height="120" rx="4" fill="#e9d9b5" stroke="#8a6d1f" stroke-width="1.5"/><line x1="404" y1="70" x2="596" y2="70" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="66" width="8" height="8" fill="#222"/><line x1="404" y1="80" x2="596" y2="80" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="76" width="8" height="8" fill="#222"/><line x1="404" y1="90" x2="596" y2="90" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="86" width="8" height="8" fill="#222"/><line x1="404" y1="100" x2="596" y2="100" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="96" width="8" height="8" fill="#222"/><line x1="404" y1="110" x2="596" y2="110" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="106" width="8" height="8" fill="#222"/><line x1="404" y1="120" x2="596" y2="120" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="116" width="8" height="8" fill="#222"/><line x1="404" y1="130" x2="596" y2="130" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="126" width="8" height="8" fill="#222"/><line x1="404" y1="140" x2="596" y2="140" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="136" width="8" height="8" fill="#222"/><line x1="404" y1="150" x2="596" y2="150" stroke="#c98b3a" stroke-width="4" opacity="0.55"/><rect x="496" y="146" width="8" height="8" fill="#222"/><text x="500" y="40" font-size="16" text-anchor="middle" font-weight="bold" fill="#1d1d1d" >breakout board: header pins 1–9</text><rect x="736" y="75" width="64" height="60" rx="8" fill="#5c6670" stroke="#333"/><text x="768" y="112" font-size="22" text-anchor="middle" font-weight="bold" fill="#fff" >M</text><line x1="800" y1="105" x2="822" y2="105" stroke="#444" stroke-width="3"/><path d="M 500 120 C 470 220 300 230 250 300" stroke="#1f6fd1" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M 500 110 C 480 230 320 250 270 300" stroke="#222222" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M 500 90 C 540 220 700 230 730 300" stroke="#1f6fd1" stroke-width="4" fill="none" stroke-linecap="round"/><path d="M 500 110 C 520 230 680 250 710 300" stroke="#222222" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="220" y="300" width="80" height="50" rx="8" fill="#5c6670" stroke="#333"/><text x="260" y="333" font-size="19" text-anchor="middle" font-weight="bold" fill="#fff" >X  (F)</text><rect x="200" y="370" width="120" height="48" rx="6" fill="#e8edf0" stroke="#6b7177"/><text x="260" y="390" font-size="14" text-anchor="middle" font-weight="normal" fill="#1d1d1d" >USB–RS-232</text><text x="260" y="408" font-size="14" text-anchor="middle" font-weight="normal" fill="#1d1d1d" >adapter (M)</text><line x1="260" y1="418" x2="260" y2="470" stroke="#444" stroke-width="3"/><rect x="700" y="300" width="80" height="50" rx="8" fill="#5c6670" stroke="#333"/><text x="740" y="333" font-size="19" text-anchor="middle" font-weight="bold" fill="#fff" >Y  (F)</text><rect x="680" y="370" width="120" height="48" rx="6" fill="#e8edf0" stroke="#6b7177"/><text x="740" y="390" font-size="14" text-anchor="middle" font-weight="normal" fill="#1d1d1d" >USB–RS-232</text><text x="740" y="408" font-size="14" text-anchor="middle" font-weight="normal" fill="#1d1d1d" >adapter (M)</text><line x1="740" y1="418" x2="740" y2="470" stroke="#444" stroke-width="3"/><rect x="300" y="470" width="400" height="60" rx="8" fill="#f1f4f6" stroke="#6b7177" stroke-width="1.6"/><text x="500.0" y="500.0" font-size="17" text-anchor="middle" font-weight="bold" fill="#1d1d1d" >Laptop with LibreTap (on battery)</text><text x="500.0" y="520.0" font-size="15" text-anchor="middle" font-weight="normal" fill="#444" >listens only; it cannot send</text><text x="20" y="215" font-size="16" text-anchor="start" font-weight="bold" fill="#1f6fd1" >blue = signal lead (moved pin to pin)</text><text x="20" y="237" font-size="16" text-anchor="start" font-weight="bold" fill="#1d1d1d" >black = ground lead</text><text x="980" y="215" font-size="16" text-anchor="end" font-weight="normal" fill="#1d1d1d" >The jumpers push onto the header pins.</text><text x="980" y="237" font-size="16" text-anchor="end" font-weight="normal" fill="#1d1d1d" >No soldering at the instrument.</text></svg><figcaption>Figure 1. The breakout tap in use. All nine pins pass straight through; each also
 reaches a header pin. Plugs X and Y have short jumper leads instead of fixed wiring.</figcaption></figure>
@@ -52,7 +52,7 @@ with Tick, but the tap never saw it. Its cable uses a non-standard pinout.</li>
 bench's <code>I/O</code> D-sub. Pins 2/3 gave only <code>0xFF</code>, so the signals are on other pins, or are not
 RS-232 at all.</li>
 </ul>
-<p>With this breakout you can listen on any pin, and measure each pin with a multimeter or the scope, to find out
+<p>With this breakout you can listen on any pin, and measure each pin with a multimeter or a logic analyser, to find out
 which pins carry what.</p>
 <p class="note">Time: about 2 hours. Uses the connectors from the second serial-tap kit. Not yet tested on a real
 instrument.</p>
@@ -75,8 +75,8 @@ It finds ground and the signal pins in minutes and tests the build.</td></tr>
 </table>
 <p><b>Tools:</b> as for the serial tap: iron with stand, rosin-core solder, stripper or knife, side cutters, helping
 hand, masking tape and a pen.</p>
-<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the vendor: the Hantek
-DSO-2250 scope and its probes.</p>
+<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the vendor: a logic analyser with
+analogue inputs and ±25 V tolerance, e.g. Saleae Logic 8 (cheap 0–5 V clones are damaged by RS-232).</p>
 <div class="note">Soldering basics, joint pictures and the DB-9 solder-side pin drawings are in the serial-tap build
 guide (pages 3–4); the same rules apply here.</div>
 <figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 40" font-family="DejaVu Sans, Arial, sans-serif"><rect x="40" y="16" width="18" height="12" fill="#7b4a2a" stroke="#555" stroke-width="1"/><text x="63" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >1 brown</text><rect x="144" y="16" width="18" height="12" fill="#d32f2f" stroke="#555" stroke-width="1"/><text x="167" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >2 red</text><rect x="248" y="16" width="18" height="12" fill="#f08c00" stroke="#555" stroke-width="1"/><text x="271" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >3 orange</text><rect x="352" y="16" width="18" height="12" fill="#f2c618" stroke="#555" stroke-width="1"/><text x="375" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >4 yellow</text><rect x="456" y="16" width="18" height="12" fill="#2e8b3d" stroke="#555" stroke-width="1"/><text x="479" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >5 green</text><rect x="560" y="16" width="18" height="12" fill="#1f6fd1" stroke="#555" stroke-width="1"/><text x="583" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >6 blue</text><rect x="664" y="16" width="18" height="12" fill="#7b3fb0" stroke="#555" stroke-width="1"/><text x="687" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >7 violet</text><rect x="768" y="16" width="18" height="12" fill="#9a9a9a" stroke="#555" stroke-width="1"/><text x="791" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >8 grey</text><rect x="872" y="16" width="18" height="12" fill="#ffffff" stroke="#555" stroke-width="1"/><text x="895" y="26" font-size="16" text-anchor="start" font-weight="normal" fill="#1d1d1d" >9 white</text></svg><figcaption>Ribbon colour code: core <i>n</i> for pin
@@ -154,7 +154,7 @@ or open a status window).</p>
 <li><b>−3 to −12 V idle, and the reading flickers while talking:</b> an RS-232 data line. A data pin idles negative.</li>
 <li><b>+3 to +12 V steady:</b> an RS-232 control line (RTS, DTR …): no data.</li>
 <li><b>0 to 5 V, two pins that flicker together:</b> probably a differential pair (RS-422/485) or logic-level signals:
-the RS-232 adapters can't read these. Use the scope (section 6).</li>
+the RS-232 adapters can't read these. Use the logic analyser (section 6).</li>
 </ul>
 <p>Send a photo of the filled table: that decides the next step.</p>
 </section>
@@ -178,20 +178,21 @@ all one value (<code>00</code>, <code>FF</code>, <code>E0</code>), the lead is o
 not RS-232. Move it; don't record noise.</div>
 </section>
 <section>
-<h2>6. FTIR bench: look with the scope</h2>
-<p>The multimeter shows which pins are alive; the scope shows what kind of signal it is, which decides what listener
-to build. Hantek DSO-2250 with its probe set to ×10 (switch on the probe and in the software), DC coupling.</p>
+<h2>6. FTIR bench: look with a logic analyser</h2>
+<p>The multimeter shows which pins are alive; a logic analyser shows what kind of signal it is, which decides what
+listener to build. Saleae Logic 8 (inputs tolerate ±25 V; each channel also records an analogue trace), with its
+software Logic 2 on the laptop.</p>
 <ol class="steps">
 <li>Breakout between the grey cable and the bench's <code>I/O</code> socket. the vendor software closed while plugging, then started
 again: it must still reach the bench.</li>
-<li>Probe ground clip on the ground pin (step 4), or the D-sub's thumb screw. Laptop on battery.</li>
-<li>Probe tip on each header pin in turn. Start at 2 V/div and 100 µs/div, trigger <i>Auto</i>. Then, on pins that
-move, trigger <i>Normal</i> on a rising edge and zoom in until single bits are visible.</li>
+<li>The analyser's ground lead on the ground pin (step 4). Laptop on battery.</li>
+<li>Channels 0–7 on header pins 1–4 and 6–9 (one each; pin 5 is ground). In Logic 2 enable the analogue view for
+every channel, set the digital threshold to 1.8 V, and record about 10 s.</li>
 <li>While watching, make the vendor software talk: check the instrument status, or start a short measurement.</li>
 <li>For each pin, note: idle level, low and high level, the shortest pulse (one bit), whether it moves only when the vendor software
 acts or all the time (a clock does). Take a screenshot of each active pin.</li>
 <li>Look for pairs that move as mirror images of each other (one goes up exactly when the other goes down): that is a
-differential pair. Two probes at once (CH1 and CH2) show it directly.</li>
+differential pair. The analogue traces show it directly.</li>
 </ol>
 <table>
 <tr><th>Pin</th><th>Idle</th><th>Low / high</th><th>Shortest pulse</th><th>Moves when</th><th>Mirror of pin</th></tr>
@@ -202,8 +203,9 @@ differential pair. Two probes at once (CH1 and CH2) show it directly.</li>
 <tr><td>9</td><td></td><td></td><td></td><td></td><td></td></tr>
 </table>
 <p><b>What it tells us:</b> ±5–12 V single lines: RS-232 on other pins (section 5 records it). 0/5 V or mirror-image
-pairs: a receive-only RS-422 listener or a logic analyser, chosen from the pulse width. Nothing moves at all: the data
-goes another way, and Tick's interface-card mode is the route. Send the table and screenshots.</p>
+pairs: a receive-only RS-422 listener (two USB RS-422 receivers), or the logic analyser itself for other signalling.
+Save the Logic 2 capture (.sal) and send it. Nothing moves at all: the data
+goes another way, and Tick's interface-card mode is the route. Send the table and the capture.</p>
 <div class="warn"><b>Bench safety.</b> The FTIR bench has a HeNe reference laser, a vacuum pump and a hot source.
 None of this work opens the bench or changes its settings: only the cable at the <code>I/O</code> socket is touched.
 Do not probe inside the bench or the PC.</div>
