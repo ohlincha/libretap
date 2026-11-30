@@ -19,6 +19,7 @@
 #include <windows.h>
 #include "../src/rt.h"
 #include "../src/ring.h"
+#include "../src/devnames.h"
 
 #ifdef _WIN64
 #define MY_MACHINE IMAGE_FILE_MACHINE_AMD64     /* TickHook64.dll, for 64-bit programs */
@@ -273,13 +274,20 @@ static void dev_port(char *port)
     port[i] = 0;
 }
 
+/* "\Device\Name..." opened by its kernel name: a vendor driver's device unless it is one of Windows' own */
+static int kernel_device(const char *n)
+{
+    if (!devname_prefix(n, "\\device\\") || !n[8] || n[8] == '\\') return 0;
+    return !devname_windows(n + 8);
+}
+
 static void after_create(HANDLE h, const char *name, u32 len, DWORD err, DWORD flags)
 {
     char port[8];
     if (parse_com(name, port)) {
         if (left_out(KIND_SERIAL)) return;
-    } else if (device_path(name)) {
-        if (left_out(KIND_USB)) return;
+    } else if (device_path(name) || kernel_device(name)) {
+        if (left_out(devname_usb(name) ? KIND_USB : KIND_CARD)) return;
         dev_port(port);
     } else return;
     if (h != INVALID_HANDLE_VALUE) add_handle(h, port);
@@ -1022,7 +1030,12 @@ static u32 nt_hooked;               /* how many ntdll stubs were patched */
 
 /* reads still running: their I/O status block and buffer */
 #define MAXPEND 64
-static struct { tk_iosb *volatile io; HANDLE h; void *buf; u32 req; char port[8]; } pend[MAXPEND];
+static u32 dev_cap(HANDLE h, const char *port, const char *what, u32 n, u32 cap);
+#define DEV_CAP 32768u          /* DeviceIoControl: input + output must fit one record (RING_MAXREC) */
+#define DEV_CAP_RW 262144u      /* ReadFile / WriteFile (split into several records) */
+
+/* code: 0 a read; else a device's DeviceIoControl whose output arrives later (data from a card) */
+static struct { tk_iosb *volatile io; HANDLE h; void *buf; u32 req, code; char port[8]; } pend[MAXPEND];
 static volatile LONG npend;
 
 static void pend_finish(int i, u32 call)
@@ -1030,7 +1043,7 @@ static void pend_finish(int i, u32 call)
     tk_iosb *io = pend[i].io;
     HANDLE h;
     void *buf;
-    u32 req, n;
+    u32 req, n, code;
     LONG st;
     char port[8];
     if (!io) return;
@@ -1042,12 +1055,19 @@ static void pend_finish(int i, u32 call)
     }
     lock();
     if (pend[i].io != io) { unlock(); return; }      /* another thread took it */
-    h = pend[i].h; buf = pend[i].buf; req = pend[i].req;
+    h = pend[i].h; buf = pend[i].buf; req = pend[i].req; code = pend[i].code;
     memcpy(port, pend[i].port, 8);
     pend[i].io = 0;
     __sync_fetch_and_sub(&npend, 1);
     unlock();
-    if (NT_OK(st) && n && n <= req && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, req, 0, call, buf, n, 0, 0);
+    if (!NT_OK(st) || !n || n > req) return;
+    if (code) {                                     /* a device's DeviceIoControl, finished later */
+        n = dev_cap(h, port, "DeviceIoControl output", n, DEV_CAP);
+        if (!IsBadReadPtr(buf, n)) emit(REC_IOCTL, h, port, code, 0, n, 0, 0, buf, n);
+    } else if (!IsBadReadPtr(buf, n)) {
+        if (port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
+        emit(REC_READ, h, port, req, 0, call, buf, n, 0, 0);
+    }
 }
 
 static void pend_check(u32 call)
@@ -1071,13 +1091,13 @@ static void pend_reuse(tk_iosb *io)
         }
 }
 
-static void pend_add(tk_iosb *io, HANDLE h, void *buf, u32 req, const char *port)
+static void pend_add(tk_iosb *io, HANDLE h, void *buf, u32 req, const char *port, u32 code)
 {
     int i;
     lock();
     for (i = 0; i < MAXPEND; i++)
         if (!pend[i].io) {
-            pend[i].h = h; pend[i].buf = buf; pend[i].req = req;
+            pend[i].h = h; pend[i].buf = buf; pend[i].req = req; pend[i].code = code;
             memcpy(pend[i].port, port, 8);
             __sync_synchronize();
             pend[i].io = io;
@@ -1095,6 +1115,36 @@ static void pend_drop_handle(HANDLE h)
     for (i = 0; i < MAXPEND; i++)
         if (pend[i].io && pend[i].h == h) { pend[i].io = 0; __sync_fetch_and_sub(&npend, 1); }
     unlock();
+}
+
+/* devices (interface cards, vendor drivers): at most DEV_CAP bytes of each call are recorded; the first
+ * larger call on a handle is noted once (large buffers can also mean the driver moves data some other
+ * way, e.g. into memory it shares with the program, which no call shows) */
+static HANDLE capnoted[16];
+static volatile LONG capnoted_n;
+
+static u32 dev_cap(HANDLE h, const char *port, const char *what, u32 n, u32 cap)
+{
+    int i;
+    if (n <= cap) return n;
+    for (i = 0; i < 16; i++) if (capnoted[i] == h) return cap;
+    capnoted[(u32)__sync_fetch_and_add(&capnoted_n, 1) % 16] = h;
+    {
+        sbuf b;
+        sb_init(&b, 200);
+        sb_str(&b, "Device ");
+        sb_str(&b, port);
+        sb_str(&b, ": ");
+        sb_str(&b, what);
+        sb_str(&b, " of ");
+        sb_u32(&b, n);
+        sb_str(&b, " bytes; Tick records the first ");
+        sb_u32(&b, cap / 1024);
+        sb_str(&b, " kB of such calls on a device");
+        if (b.p) emit_text(REC_TEXT, b.p);
+        sb_free(&b);
+    }
+    return cap;
 }
 
 /* last port settings reported per handle, so SetCommState's four steps give one record */
@@ -1132,10 +1182,11 @@ static int adopt_serial(HANDLE h, char *port, const char *why)
     return 1;
 }
 
-/* "\??\COM3", "\DosDevices\COM3", "\GLOBAL??\usb#..." -> "\\?\COM3" etc.; 0 if not that kind of name */
+/* "\??\COM3", "\DosDevices\COM3", "\GLOBAL??\usb#..." -> "\\?\COM3" etc.; "\Device\Name" stays as it is;
+ * 0 if not that kind of name */
 static int nt_name(const tk_oa *oa, char *out, u32 cap)
 {
-    static const char *pre[] = {"\\??\\", "\\DosDevices\\", "\\GLOBAL??\\", 0};
+    static const char *pre[] = {"\\??\\", "\\DosDevices\\", "\\GLOBAL??\\", "\\Device\\", 0};
     const WCHAR *w;
     u32 n, i, k, p;
     if (!oa || IsBadReadPtr(oa, sizeof *oa) || oa->RootDirectory || !oa->ObjectName ||
@@ -1149,6 +1200,11 @@ static int nt_name(const tk_oa *oa, char *out, u32 cap)
         if (!pre[p][k]) break;
     }
     if (!pre[p]) return 0;
+    if (pre[p + 1] == 0) {                                      /* "\Device\": kept as it is */
+        for (i = 0, k = 0; k < n && i < cap - 1; k++, i++) out[i] = w[k] < 128 ? (char)w[k] : '?';
+        out[i] = 0;
+        return (int)i;
+    }
     out[0] = '\\'; out[1] = '\\'; out[2] = '?'; out[3] = '\\';
     for (i = 4; k < n && i < cap - 1; k++, i++) out[i] = w[k] < 128 ? (char)w[k] : '?';
     out[i] = 0;
@@ -1198,9 +1254,10 @@ static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_io
         DWORD err = GetLastError();
         tick_in();
         if (st == ST_PENDING) {
-            if (io) pend_add(io, h, buf, len, port);
+            if (io) pend_add(io, h, buf, len, port, 0);
         } else if (NT_OK(st) && io && !IsBadReadPtr(io, sizeof *io)) {
             u32 n = (u32)io->Information;
+            if (n && n <= len && port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
             if (n && n <= len && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, len, 0, 1, buf, n, 0, 0);
         }
         tick_out();
@@ -1228,7 +1285,8 @@ static LONG NTAPI nh_NtWriteFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_i
             int done = NT_OK(st) && st != ST_PENDING;
             u32 written = st == ST_PENDING ? 0xffffffffu
                         : done && io && !IsBadReadPtr(io, sizeof *io) ? (u32)io->Information : 0;
-            emit(REC_WRITE, h, port, len, written, done ? 2 : 0, buf, len, 0, 0);
+            u32 n = port[0] == 'u' ? dev_cap(h, port, "write", len, DEV_CAP_RW) : len;
+            emit(REC_WRITE, h, port, len, written, done ? 2 : 0, buf, n, 0, 0);
         }
         tick_out();
         SetLastError(err);
@@ -1286,6 +1344,12 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
                 ours = adopt_serial(h, port, attached ? "(opened before Tick attached)" : "(serial port opened without a COM name)");
                 tick_out();
             }
+            if (ours && port[0] == 'u' && out && nout && io && !IsBadWritePtr(io, sizeof *io)) {
+                tick_in();                      /* a device's output may arrive later: see when it does */
+                pend_reuse(io);
+                io->u.Status = ST_PENDING;
+                tick_out();
+            }
         }
         SetLastError(err);
     }
@@ -1294,11 +1358,15 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
         DWORD err = GetLastError();
         tick_in();
         if (port[0] == 'u') {                                           /* a USB/vendor device */
-            u32 ni = in && nin <= 4096 && !IsBadReadPtr(in, nin) ? nin : 0;
+            u32 ni = in && nin ? dev_cap(h, port, "DeviceIoControl input", nin, DEV_CAP) : 0;
             u32 no = NT_OK(st) && st != ST_PENDING && out && io && !IsBadReadPtr(io, sizeof *io) &&
-                     io->Information <= nout && io->Information <= 4096 ? (u32)io->Information : 0;
+                     io->Information <= nout ? (u32)io->Information : 0;
+            if (ni && IsBadReadPtr(in, ni)) ni = 0;
+            if (no) no = dev_cap(h, port, "DeviceIoControl output", no, DEV_CAP);
+            else if (nout > DEV_CAP) dev_cap(h, port, "DeviceIoControl output buffer", nout, DEV_CAP);
             if (no && IsBadReadPtr(out, no)) no = 0;
             emit(REC_IOCTL, h, port, code, ni, no, in, ni, out, no);
+            if (st == ST_PENDING && out && nout && io) pend_add(io, h, out, nout, port, code);
         } else serial_ioctl(h, port, code, in, nin, st);
         tick_out();
         SetLastError(err);
@@ -1327,6 +1395,94 @@ static LONG NTAPI nh_NtClose(HANDLE h)
         emit(REC_CLOSE, h, port, NT_OK(st), 0, 0, 0, 0, 0, 0);
         tick_out();
         SetLastError(err);
+    }
+    return st;
+}
+
+/* ---- interface cards: devices the program opened before Tick attached (the finder names them) ---- */
+
+static u32 dev_seen;
+
+static void adopt_devices(void)
+{
+    int i;
+    if (!R || !R->dev_seq || R->dev_seq == dev_seen) return;
+    dev_seen = R->dev_seq;
+    for (i = 0; i < 4; i++) {
+        HANDLE h = (HANDLE)(UINT_PTR)R->dev_handle[i];
+        char name[64], port[8];
+        u32 n;
+        if (!h) continue;
+        for (n = 0; n < sizeof R->dev_name[i] && n < sizeof name - 1 && R->dev_name[i][n]; n++) name[n] = R->dev_name[i][n];
+        name[n] = 0;
+        if (port_of(h, port) || left_out(devname_usb(name) ? KIND_USB : KIND_CARD)) continue;
+        dev_port(port);
+        add_handle(h, port);
+        emit(REC_OPEN, h, port, 1, 0, 0, name, n, 0, 0);
+        {
+            sbuf b;
+            sb_init(&b, 200);
+            sb_str(&b, name);
+            sb_str(&b, " was opened by the program before Tick attached; its calls are recorded from now on");
+            if (b.p) emit_text(REC_TEXT, b.p);
+            sb_free(&b);
+        }
+    }
+}
+
+/* ---- direct hardware memory: old card drivers let the program map \Device\PhysicalMemory; data moved
+ * that way passes no call Tick can see, so its use is noted ---- */
+
+typedef LONG (NTAPI *NTOPENSECTION)(PHANDLE, ACCESS_MASK, tk_oa *);
+typedef LONG (NTAPI *NTMAPVIEW)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T, DWORD, ULONG, ULONG);
+static NTOPENSECTION t_NtOpenSection;
+static NTMAPVIEW t_NtMapViewOfSection;
+static HANDLE physsec[4];
+static volatile LONG nphyssec;
+
+static LONG NTAPI nh_NtOpenSection(PHANDLE ph, ACCESS_MASK acc, tk_oa *oa)
+{
+    LONG st = t_NtOpenSection(ph, acc, oa);
+    if (NT_OK(st) && R && R->active && ph && oa && !IsBadReadPtr(oa, sizeof *oa) && oa->ObjectName &&
+        !IsBadReadPtr(oa->ObjectName, sizeof(tk_ustr))) {
+        static const char want[] = "\\device\\physicalmemory";
+        const WCHAR *w = oa->ObjectName->Buffer;
+        u32 n = oa->ObjectName->Length / 2, k;
+        DWORD err = GetLastError();
+        if (w && n == sizeof want - 1 && !IsBadReadPtr(w, n * 2)) {
+            for (k = 0; k < n && (w[k] < 128 ? (char)((w[k] >= 'A' && w[k] <= 'Z') ? w[k] + 32 : w[k]) : '?') == want[k]; k++) ;
+            if (k == n) {
+                physsec[(u32)__sync_fetch_and_add(&nphyssec, 1) % 4] = *ph;
+                emit_text(REC_TEXT, "The program opened \\Device\\PhysicalMemory: it reads or writes hardware memory "
+                                    "directly, and data moved that way is not recorded");
+            }
+        }
+        SetLastError(err);
+    }
+    return st;
+}
+
+static LONG NTAPI nh_NtMapViewOfSection(HANDLE sec, HANDLE proc, PVOID *base, ULONG_PTR zb, SIZE_T commit,
+                                        PLARGE_INTEGER off, PSIZE_T size, DWORD inh, ULONG type, ULONG prot)
+{
+    LONG st = t_NtMapViewOfSection(sec, proc, base, zb, commit, off, size, inh, type, prot);
+    if (nphyssec && NT_OK(st) && R && R->active && sec) {
+        int i;
+        for (i = 0; i < 4; i++)
+            if (physsec[i] == sec) {
+                DWORD err = GetLastError();
+                sbuf b;
+                sb_init(&b, 200);
+                sb_str(&b, "The program mapped physical memory at 0x");
+                sb_hex32(&b, off && !IsBadReadPtr(off, sizeof *off) ? (u32)off->QuadPart : 0, 8);
+                sb_str(&b, ", ");
+                sb_u32(&b, size && !IsBadReadPtr(size, sizeof *size) ? (u32)*size : 0);
+                sb_str(&b, " bytes (data moved through it is not recorded)");
+                if (b.p) emit_text(REC_TEXT, b.p);
+                sb_free(&b);
+                SetLastError(err);
+                break;
+            }
     }
     return st;
 }
@@ -1495,6 +1651,7 @@ static DWORD WINAPI pend_poller(LPVOID arg)
     for (;;) {
         Sleep(npend ? 1 : 20);
         if (R && R->active) pend_check(4);
+        if (R && R->dev_seq != dev_seen) adopt_devices();   /* Tick named a card's device (again) */
     }
     return 0;
 }
@@ -1542,6 +1699,11 @@ static int nt_install(void)
     nt_hook(stub_of(nt, "NtWaitForMultipleObjects"), (void *)nh_NtWaitForMultipleObjects, (void **)&t_NtWaitForMultipleObjects);
     nt_hook(stub_of(nt, "NtRemoveIoCompletion"), (void *)nh_NtRemoveIoCompletion, (void **)&t_NtRemoveIoCompletion);
     nt_hook(stub_of(nt, "NtRemoveIoCompletionEx"), (void *)nh_NtRemoveIoCompletionEx, (void **)&t_NtRemoveIoCompletionEx);
+    /* interface cards: note direct hardware memory use; optional */
+    if (!left_out(KIND_CARD)) {
+        nt_hook(stub_of(nt, "NtOpenSection"), (void *)nh_NtOpenSection, (void **)&t_NtOpenSection);
+        nt_hook(stub_of(nt, "NtMapViewOfSection"), (void *)nh_NtMapViewOfSection, (void **)&t_NtMapViewOfSection);
+    }
     return 1;
 }
 
@@ -1784,6 +1946,7 @@ __declspec(dllexport) void WINAPI TickInit(void)
     sb_str(&b, " import slots hooked");
     emit_text(REC_TEXT, b.p);
     sb_free(&b);
+    adopt_devices();
     if (nt_ok) {
         HANDLE th = CreateThread(0, 0, pend_poller, 0, 0, 0);
         if (th) CloseHandle(th);

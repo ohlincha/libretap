@@ -1,5 +1,5 @@
 /* tickctl.exe - test helper: drives a running Tick like an operator would.
- *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net
+ *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net,card
  * "close" also answers Tick's "Stop recording and close Tick?" with Yes.
  * No C runtime (like Tick), so it runs on Windows 95/98/2000/XP SP1 as well; a test tool, not shipped. */
 #include <windows.h>
@@ -122,12 +122,13 @@ static int ctl_main(int argc, char **argv)
         char t[400];
         int id;
         for (id = 105; id <= 107; id++) { GetWindowTextA(GetDlgItem(w, id), t, sizeof t); printf("  %s\n", t); }
-    } else if (!strcmp(argv[1], "find")) {        /* tick the Serial / USB / Network boxes: find serial,usb,net */
-        static const char *names[3] = {"serial", "usb", "net"};
+    } else if (!strcmp(argv[1], "find")) {  /* tick the Serial / USB / Network / Interface card boxes: find serial,usb,net,card */
+        static const char *names[4] = {"serial", "usb", "net", "card"};
         int i;
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 4; i++) {
             HWND c = GetDlgItem(w, IDC_FSER + i);
             int want = argc > 2 && strstr(argv[2], names[i]) != 0;
+            if (!c && i == 3 && !want) continue;   /* Tick 0.7: no Interface card box */
             if (!c) { printf("no %s box\n", names[i]); return 1; }
             if ((SendMessageA(c, BM_GETCHECK, 0, 0) == BST_CHECKED) != want) {
                 SendMessageA(c, BM_SETCHECK, want ? BST_CHECKED : BST_UNCHECKED, 0);

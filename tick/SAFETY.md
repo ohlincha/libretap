@@ -2,11 +2,11 @@
 
 Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
 Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
-you do then. It describes Tick 0.7.0.
+you do then. It describes Tick 0.8.0.
 
-## Automatic attaching (new in Tick 0.7.0; tested on real Windows XP and 10 in virtual machines, not yet on an instrument PC)
+## Automatic attaching (Tick 0.7.0 and later; tested on real Windows XP and 10 in virtual machines and on three instrument PCs)
 
-In Tick 0.7.0 you only tick **Serial**, **USB** or **Network** (Serial is ticked by default) and press **Record**.
+You only tick **Serial**, **USB**, **Network** or **Interface card** (Serial is ticked by default) and press **Record**.
 While it records, Tick looks several times a second for a program that holds a port of that kind (for Serial: a
 COM port) and loads its listener into **whichever program that is**, as *Pick window* + *No* did before: into a
 program that is already running and working. Tick never starts, restarts or closes a program on its own, and it
@@ -16,10 +16,13 @@ The risk is the same as attaching by hand, but you no longer choose the program:
 unexpected program holds the port, the listener goes into that one. It has been tested on real Windows XP (32-bit) and
 Windows 10 (64-bit) in virtual machines with a test instrument on COM1: a program reading the old synchronous way
 (found on COM1 whether it was started before or after Record) and a 64-bit program reading the .NET way (overlapped
-I/O and a completion port, started after Record). **It has not yet run on a real instrument PC with real vendor
-software.** If you do not want anything loaded into any program:
+I/O and a completion port, started after Record). On real instrument PCs (Tick 0.7.0, 2026-11-30) it found and
+recorded a DOS vendor program through `NTVDM.EXE` on Windows 2000 (8 min 42 s, no disturbance reported) and the
+PerkinElmer instrument server `MSLambdaServer.exe` on Windows 7, and on a Windows XP PC whose instrument is on an
+interface card it rightly found no serial port and attached to nothing. If you do not want anything loaded into
+any program:
 
-- untick Serial, USB and Network (Tick then records the screen only), or better
+- untick Serial, USB, Network and Interface card (Tick then records the screen only), or better
 - use **TickEyes.exe**, the screen-only build (no boxes, no listener, nothing loaded into other programs), and
 - use the **hardware serial tap** on the laptop for the traffic: it is still the zero-risk option.
 
@@ -29,20 +32,20 @@ Windows 95/98/ME cannot find the program automatically; there *Settings... > Sta
 listener went wrong:** started from Tick 0.5.1, the vendor program could not acquire, and nothing was recorded;
 attached to the running program, nothing was recorded either. Closing the program and starting it normally made it
 work again. Two causes were found and fixed in Tick 0.6.0 (the wrong listener was loaded into a 64-bit .NET program;
-.NET's serial calls were invisible to the old listener), tested under Wine with a program that behaves the same way,
-but **Tick 0.6 has not yet been retried on that PC**. Everything else marked *tested* below was tested under Wine (a
+.NET's serial calls were invisible to the old listener); Tick 0.7.0 then recorded that PC's instrument server on
+2026-11-30. Everything else marked *tested* below was tested under Wine (a
 Windows compatibility layer on Linux) set to behave like Windows 2000/XP/7, with test programs and a pretend
 instrument.
 
 ## Which way to use it
 
-- **For the screen only, use TickEyes.exe.** It is Tick without the listener: no DLL inside, no Serial/USB/Network
-  boxes, no attaching, nothing loaded into any other program. It takes screenshots and notes marks and syncs, so it cannot
+- **For the screen only, use TickEyes.exe.** It is Tick without the listener: no DLL inside, no Serial/USB/Network/
+  Interface card boxes, no attaching, nothing loaded into any other program. It takes screenshots and notes marks and syncs, so it cannot
   disturb the vendor program the way the listener did. This is the safe default.
 - **To record the serial traffic, prefer a serial tap** (a cable on the laptop that only listens: LibreTap's guide
   *Serial tap: build guide*). It needs nothing on the instrument PC at all.
 - **Tick.exe with a box ticked (or *Settings... > Start a program...*) is the deliberate choice** when the port
-  traffic must come from the PC itself (no tap possible, USB or network inside the PC). Use it when a failed measurement would not matter, and check that
+  traffic must come from the PC itself (no tap possible, USB, network or an interface card inside the PC). Use it when a failed measurement would not matter, and check that
   the vendor program still measures before relying on it. If it does not, close the program, start it normally
   without Tick, and use TickEyes plus a tap.
 - **If the program is already running**, Tick asks first, then closes it the way its own close button does (it
@@ -118,14 +121,36 @@ Windows.
 file continues; screenshots resume above 50 MB free. *Not tested.*
 
 **Antivirus warnings.** To listen, Tick loads its DLL into another program; some antivirus products treat that as
-suspicious and may block or delete `Tick.exe`, even if you only want screen recording. Do not switch the antivirus
-off on a PC that is on a network. Ask whoever looks after the PC to allow `Tick.exe`, or use `TickEyes.exe`
-(no DLL, no loading into other programs), or film the screen with LibreTap's camera. *Not tested* with any
+suspicious and may block or delete `Tick.exe`, even if you only want screen recording. First check that your copy
+is the published one: the release zip's `SHA256SUMS` (and the release page) give the SHA-256 of each file;
+on Windows `certutil -hashfile Tick.exe SHA256` prints it. A matching hash means the scanner reacts to the hooking:
+ask whoever looks after the PC to allow that file by its hash, or use `TickEyes.exe` (no DLL, no loading into other
+programs), or film the screen with LibreTap's camera. Do not switch the antivirus off on a PC that is on a network.
+A different hash means the file was changed: delete it and copy Tick again from the release. USB sticks carried
+between lab PCs do pick up Windows USB worms (seen 2026-11-30: a stick's files moved into a hidden folder, a
+random-named DLL beside them, and a scanner then deleting files from the stick); copy Tick from the release onto a
+freshly formatted stick, and do not run anything else you find on a stick. *Not tested* with any particular
 antivirus product.
 
 **The PC is very old and slow.** Screenshots run at low priority so the vendor program comes first. If the PC feels
 slower anyway, open *Settings...* and take a screenshot every 1000 or 2000 ms instead of 500; or press Stop. The
 listener adds only a memory copy to each serial call (not measured on an old PC). *Not tested* on a really old PC (Pentium II class).
+
+## Interface cards (new in Tick 0.8.0)
+
+With **Interface card** ticked, Tick looks for a program that has a device of the instrument's own driver open
+(an interface card in the PC, e.g. for an FTIR bench, rather than a COM port) and listens to it the same way: it
+records the program's reads, writes and I/O control requests on that device, with the real call made first and
+its results and errors unchanged, never waiting. It never sends anything to the card. Things to know:
+- The card's driver usually runs the instrument in real time. Each recorded call costs a memory copy (at most
+  32 kB per control request, 256 kB per read or write); not measured with a real card. If the vendor program
+  reports timing errors or lost data only while Tick listens, stop and use TickEyes.
+- Data a driver moves through memory it shares with the program passes no call and is not recorded; Tick notes
+  use of `\Device\PhysicalMemory` (old card drivers) but not other shared memory. An empty or thin recording
+  does not mean the card is silent.
+- The finder skips Windows' own devices and any device that more than two programs hold. *Tested:* under Wine with
+  32- and 64-bit test programs, and on real Windows in virtual machines (see the table). **Not tested with a real
+  interface card or a real vendor program.**
 
 ## Network and USB
 
@@ -164,7 +189,7 @@ program went on). Not tested on a real old Linux instrument PC.
 5. Check there is free space on the stick (an hour of screen recording usually takes a few MB; much more if the
    screen changes all the time).
 
-## Tested and not tested (Tick 0.2.0, 2026-11-26; restart rows Tick 0.5.0, 2026-11-27)
+## Tested and not tested (Tick 0.2.0, 2026-11-26; restart rows Tick 0.5.0, 2026-11-27; later rows as marked)
 
 | Case | Tested |
 |---|---|
@@ -184,7 +209,8 @@ program went on). Not tested on a real old Linux instrument PC.
 | Shells, consoles and launchers (sh, cmd.exe, env, nohup) never offered or restarted | partly: Xvfb (a menu entry run through sh); code review |
 | Program or shortcut dropped onto Tick's window | yes, Wine (Windows 7 mode) and Xvfb (Linux); not from a real file manager |
 | Automatic finding and attaching (Tick 0.7.0) | yes: real Windows XP SP1 32-bit and Windows 10 22H2 64-bit (VirtualBox, COM1 to a test instrument); Wine |
-| Real vendor program, real instrument | **no** (Windows 2000, 7 and 11 not tried) |
+| Real vendor program, real instrument (Tick 0.7.0, serial) | yes: Windows 2000 SP4 (DOS program via NTVDM, recorded cleanly), Windows 7 64-bit (instrument server found and recorded), Windows XP SP3 (no serial port in use: nothing attached, correct) |
+| Interface card finding and recording (Tick 0.8.0) | Wine (test device); real Windows in VirtualBox: see the README; **no real card** |
 | Windows 95/98 | no |
 | Slow PC (Pentium II) | no |
 

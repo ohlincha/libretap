@@ -11,7 +11,7 @@
 #include "rt.h"
 
 #define RING_MAGIC   0x4b434954u    /* "TICK" */
-#define RING_VERSION 1
+#define RING_VERSION 2              /* 2: the header carries device handles (Tick 0.8) */
 #define RING_DATA    (1u << 20)     /* 1 MB */
 #define RING_DONE    0x80000000u
 #define RING_MAXREC  (64u * 1024)   /* larger payloads are split */
@@ -24,8 +24,14 @@ typedef struct {
     volatile u32 drops;             /* records dropped because the ring was full */
     volatile u32 hooked;            /* number of import slots patched (status) */
     u32 tick_pid, target_pid;
-    u32 pad[6];
-} ring_hdr;                         /* 64 bytes, followed by 'size' data bytes */
+    u32 pad[6];                     /* [0] 1 started by Tick, 2 attached; [2] KIND_* left out */
+    /* the program's handles to an interface card's device, opened before Tick attached (finder.c):
+     * the hook records their calls; it takes new ones whenever dev_seq changes */
+    volatile u32 dev_seq;
+    u32 dev_handle[4];
+    char dev_name[4][60];           /* "\Device\Name" */
+    u32 pad2[3];
+} ring_hdr;                         /* 336 bytes, followed by 'size' data bytes */
 
 /* Record types (body = ring_rec, then 'dlen' payload bytes) */
 enum {
@@ -64,6 +70,7 @@ typedef struct {
 #define KIND_SERIAL 1
 #define KIND_NET    2
 #define KIND_USB    4
+#define KIND_CARD   8   /* devices of vendor drivers that are not USB (interface cards) */
 
 /* rec.c "call" numbers (names: ring_call_name) */
 enum {

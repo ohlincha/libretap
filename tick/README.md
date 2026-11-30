@@ -6,12 +6,13 @@ software and records what happens there into a session folder that LibreTap open
 - **the screen**: a screenshot every 0.5 s, of which only the parts that changed are stored (PNG); nothing is
   stored while the screen stands still, so an hour usually takes a few MB;
 - **what the vendor program does on its ports**: serial (COM) ports with their settings, network connections
-  (TCP/UDP: who it talks to and every byte), and USB/HID/vendor-driver devices (transfers, reports, control
-  requests, device I/O controls), with the time. The only choice is how the instrument is connected: tick
-  **Serial**, **USB** or **Network** in Tick's window. Tick then finds the program that uses that kind of port by
-  itself and listens to it, and says in plain words what it found ("VENDOR.EXE opened COM1: 9600 baud, 8N1,
-  hardware handshake (RTS/CTS)", "VENDOR.EXE connected to 192.168.0.20:5000 (TCP)", "VENDOR.EXE opened USB device
-  VID 0403 PID 6001");
+  (TCP/UDP: who it talks to and every byte), USB/HID devices, and the devices of an instrument's own driver, such
+  as an interface card in the PC (transfers, reports, control requests, device I/O controls), with the time. The
+  only choice is how the instrument is connected: tick **Serial**, **USB**, **Network** or **Interface card** in
+  Tick's window. Tick then finds the program that uses that kind of port by itself and listens to it, and says in
+  plain words what it found ("VENDOR.EXE opened COM1: 9600 baud, 8N1, hardware handshake (RTS/CTS)", "VENDOR.EXE
+  connected to 192.168.0.20:5000 (TCP)", "VENDOR.EXE opened USB device VID 0403 PID 6001", "Listening to
+  VENDOR.EXE on device \Device\Name");
 - **marks** (with a note) and **sync** presses, and the title of the active window.
 
 ![Tick recording (under Wine)](docs/tick-window.png)
@@ -21,18 +22,30 @@ for 32- and 64-bit vendor programs); Windows 95/98/ME and NT 4 are best effort. 
 [SAFETY.md](SAFETY.md) before using it next to an instrument.
 
 **Which file?** For the screen, use `TickEyes.exe` (about 50 kB, "eyes only"): Tick without the listener (no
-Serial/USB/Network boxes, no DLL at all), so it cannot disturb the vendor program. Capture serial traffic with a
-serial tap on the laptop. Use `Tick.exe` only when the traffic must be recorded on the PC itself, and when a
-disturbed measurement would not matter: on its first real run the listener stopped the vendor program from
-acquiring (see [SAFETY.md](SAFETY.md)).
+Serial/USB/Network/Interface card boxes, no DLL at all), so it cannot disturb the vendor program. Capture serial
+traffic with a serial tap on the laptop where you can. Use `Tick.exe` when the traffic must be recorded on the PC
+itself (no tap fits, an interface card, a DOS program) and when a disturbed measurement would not matter: Tick
+0.5 stopped a vendor program from acquiring on its first real run; Tick 0.7 then recorded three instrument PCs
+without trouble (see "Tested and untested" and [SAFETY.md](SAFETY.md)).
+
+**Antivirus.** Tick loads a small DLL into the vendor program to listen to it, which is also what malware does, so
+a virus scanner may flag or delete `Tick.exe`. Check that your copy is the published one: each release zip has
+`SHA256SUMS` with the SHA-256 of every file (Windows: `certutil -hashfile Tick.exe SHA256`; Linux/macOS:
+`sha256sum -c SHA256SUMS`), and the release page lists the same. If the hash matches, the scanner is reacting to
+the hooking itself; ask whoever runs the PC to allow that file (by hash), or use `TickEyes.exe` (no DLL, nothing
+loaded into other programs). A USB stick that went through other PCs can carry real malware: copy Tick from the
+release, not from an old stick.
 
 ## Use
 
 1. Copy `Tick.exe` to a USB stick (or any folder) and double-click it on the instrument PC. Get it from the
    [releases page](https://github.com/ohlincha/libretap/releases) (`Tick-…-Windows.zip`), or from LibreTap on
    your laptop: *Copy Tick to a USB stick…*.
-2. Tick how the instrument is connected: **Serial** (on by default), **USB** or **Network** (more than one is
-   fine; none = screen only). Tick remembers the choice in `Tick.ini`.
+2. Tick how the instrument is connected: **Serial** (on by default), **USB**, **Network** or **Interface card**
+   (more than one is fine; none = screen only). Tick remembers the choice in `Tick.ini`. *Interface card* is for
+   instruments wired to a card inside the PC (or another device of the vendor's own driver) instead of a COM
+   port: e.g. an FTIR bench on a vendor interface card. Look in Device Manager: if the vendor program uses no COM
+   port and the instrument's cable goes into a card, tick this.
 3. Press **Record**. Tick records the screen into `TickSessions\` next to `Tick.exe`; the window shows the
    folder. If it cannot write there (write-protected stick, read-only folder), it says so and asks you to choose a
    folder; it never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the
@@ -56,7 +69,8 @@ so a camera photo of Tick's window ties the PC's time to the laptop's.
 
 Settings (*Settings...* or `Tick.ini` next to `Tick.exe`, section `[tick]`): `interval_ms` (500), `full_every` (60),
 `tile` (32), `cursor` (1), `window_titles` (1), `hide_tick_window` (1), `on_top` (1), `copy_settings` (1),
-`program_windows_only` (0); the main window's boxes: `find_serial` (1), `find_usb` (0), `find_net` (0).
+`program_windows_only` (0); the main window's boxes: `find_serial` (1), `find_usb` (0), `find_net` (0),
+`find_card` (0).
 
 By default the whole screen is recorded. *Settings... > Screenshots show only the vendor program's windows* keeps
 only the visible windows (including dialogs and pop-ups) of the program Tick started or listens to and paints the
@@ -176,6 +190,22 @@ options: --gui  --dir DIR  --interval MS  --full-every N  --no-screen  --no-titl
   if the ring is full the record is dropped and counted. Tick reads the ring every 25 ms. When Tick stops or
   closes, the hooks pass calls straight through. Network, USB and file hooks are meant to be added as more lines
   in the DLL's hook table.
+- Finding the program (NT family): a few times a second Tick reads the system's handle list
+  (`NtQuerySystemInformation`; on 64-bit Windows through `TickHelper64.exe find`), skips Windows' own processes,
+  services and other users' sessions, and asks each new file handle of the other programs what device it is on
+  (a duplicate without access rights, `FileFsDeviceInformation`, its name; a query that does not come back within
+  a second is left behind). *Serial*: a serial-port device, named through `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM`.
+  *Interface card*: a device of type unknown, controller, scanner, bus extender or a vendor's own type (0x8000 and
+  up), named `\Device\Something`, that is not one of Windows' own (networking, consoles, crypto, graphics,
+  storage, input, ...: `src/devnames.h`) and that at most two programs hold (a vendor type counts whatever holds
+  it). Tick then listens to that program and gives the hook the handle and the device's name; the hook records
+  `NtReadFile`, `NtWriteFile` and `NtDeviceIoControlFile` on it (control codes, input and output; output that
+  arrives later, as cards often deliver data, when the program learns about it), plus any device of that kind the
+  program opens while Tick listens. At most 32 kB of each I/O control's input and output and 256 kB of each read
+  or write are kept (a status line says so once per device). A program that maps `\Device\PhysicalMemory` (old
+  card drivers did) is noted with the address and size: data moved through shared memory passes no call and
+  cannot be recorded. A DOS vendor program runs inside `NTVDM.EXE` on Windows NT/2000/XP (32-bit), which does its
+  port I/O: Tick finds and hooks NTVDM and says so.
 - Events are appended to `events.jsonl` line by line and flushed at least once a second (marks, syncs and errors
   at once).
 
@@ -205,6 +235,33 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
+**First runs on real instrument PCs, Tick 0.7.0 (2026-11-30).**
+- Windows 2000 SP4, Shimadzu UV-2101PC, a 16-bit DOS vendor program: Tick found `NTVDM.EXE` on COM1 by itself
+  (4,406 handles looked at in 11 s on that old PC), recorded 8 min 42 s cleanly: the port settings from
+  `SetCommState` (9600 baud, 7 data bits, odd parity, 1 stop bit) and every frame (586 of 586 checked). No
+  disturbance of the vendor program was reported.
+- Windows 7 64-bit, PerkinElmer software for a Lambda 750: Tick found `MSLambdaServer.exe` (the vendor's
+  instrument server, not its window) on COM1 and recorded both directions, matching a serial tap on the same
+  cable.
+- Windows XP SP3, vendor software for an FTIR bench: the finder looked at all 16,540 handles and rightly found no
+  program with a serial port: the vendor software drives that bench through a vendor interface card. That is what *Interface
+  card* (0.8.0) is for; it has not been run there yet.
+
+Tick 0.8.0 (2026-11-30), *Interface card*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-card.sh`) a 32-
+and a 64-bit test program using a device handle, started before and after Record: found in all four cases
+(through TickHelper64.exe), the finder's handle and a second handle opened while listening both recorded
+(DeviceIoControl, WriteFile). Wine has no vendor driver, so there `TICK_TEST_CARD_NAME=Null` (test only) lets
+Wine's null device count as a card. Real Windows XP SP1 32-bit (VirtualBox): a test program using the Guest
+Additions' own driver (`\\.\VBoxGuest`, no test setting) found when started before and after Record, its I/O
+controls recorded on both its handles; with the test setting on a disk's drive-geometry query, the I/O
+control's answer (24 bytes) recorded too. Windows 10 22H2 64-bit (VirtualBox, through TickHelper64.exe, test
+setting with the null device): a 32-bit program found and recorded; the 64-bit program case was not completed.
+Windows 11 64-bit with WithSecure Elements: its DeepGuard blocked TickHelper64.exe ("Exploit:W32/
+ShellCodeInjection.A!DeepGuard"), so Tick could not look for programs there at all; Tick now says so with
+Windows' error number. Expect the same with other behaviour-based security products on 64-bit Windows.
+**Not yet run with a real interface card or with the vendor software.** Whether the vendor card's data passes through calls
+Tick sees (reads, I/O controls) or through memory the driver shares with the vendor software is not known until it is.
+
 Tick 0.7.0 (2026-11-29), the new window (Serial/USB/Network boxes, Record, *Start a program...* moved to
 Settings): under Wine (Windows 7 mode, Xvfb) the window and the Settings dialog were looked at, the boxes are
 saved in `Tick.ini` and are greyed out while recording, and `tests/wine-test-programs.sh` (all five ways of
@@ -215,7 +272,7 @@ after Record; Windows 10 22H2 64-bit (through TickHelper64.exe), the same progra
 times that between scans and stops scanning once it listens. The real-Windows run found two faults that Wine had
 hidden, both fixed: a thread stack frame larger than a page (Tick vanished at Record; `make check` now refuses
 such frames), and handles of Windows' own services whose queries never return, which stopped the whole search
-(those processes are skipped now). **Not yet run on a real instrument PC.**
+(those processes are skipped now). First runs on real instrument PCs: see above.
 
 Tested (2026-11-27), choosing the program (Tick 0.5): shortcut reading on hand-made Windows 95, XP..11, network
 and %ProgramFiles% shortcuts, every truncation and every flipped byte (`make test`, address sanitizer), and on
@@ -269,11 +326,14 @@ PC: the instrument link runs in another program than the one chosen (a helper or
 retried there, keep using the serial tap for the traffic. In the same run Stop kept Tick attached, so a new
 program was refused ("already listening"); Tick now offers to stop listening.
 
-**Otherwise not tested on real Windows or real hardware yet**: no run on an actual Windows 2000/XP/7/10/11 PC, none on
-Windows 95/98 (the 9x injection path is written but has never run), not with a real vendor program, not on a
-Pentium II. Wine's serial driver and window manager differ from Windows (e.g. DTR changes fail on a pty; no
-always-on-top without a window manager). Not tested at all: *Pick the program's window...* and *Listen to a
-running program* (32- and 64-bit). Known gaps: 16-bit (Windows 3.x) and DOS vendor programs cannot be
-listened to (screen recording still works); a program whose instrument link runs in another process (a helper
-it starts, a Windows service) is not followed yet: listen to that process instead; programs that talk to the
-port through a kernel driver of their own are not seen.
+**Otherwise not tested on real Windows or real hardware yet**: none on Windows 95/98 (the 9x injection path is
+written but has never run), not on a Pentium II. Wine's serial driver and window manager differ from Windows (e.g.
+DTR changes fail on a pty; no always-on-top without a window manager). *Pick the program's window...* has not
+been tried on real Windows. Known gaps: on Windows 95/98/ME, DOS and
+16-bit (Windows 3.x) vendor programs cannot be listened to (they drive the port themselves; screen recording
+still works); on Windows NT/2000/XP a DOS program is listened to through `NTVDM.EXE` (see above), a 16-bit
+Windows program through its `NTVDM.EXE`/`WOWEXEC` likewise but that has not been tried; 64-bit Windows has no
+NTVDM at all. A program whose instrument link runs in another process (a helper it starts, a Windows service) is
+not followed: the finder looks for whichever process holds the port (as with `MSLambdaServer.exe`), but a
+service is skipped. Data a card's driver moves through memory it shares with the program passes no call and is
+not recorded (Tick notes `\Device\PhysicalMemory` use; other shared memory is not detected).

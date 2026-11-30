@@ -22,6 +22,7 @@ int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
 int listener_running(void) { return 0; }
 int listener_extract(int id, const char *name, char *path) { (void)id; (void)name; path[0] = 0; return 0; }
 void listener_port_hint(const char *port) { (void)port; }
+void listener_device_hint(u32 handle, const char *name) { (void)handle; (void)name; }
 DWORD listener_pid(void) { return 0; }
 const char *listener_program(void) { return ""; }
 void listener_session_changed(void) {}
@@ -61,6 +62,15 @@ const char *listener_status(void) { return status_text; }
 static char port_hint[16];              /* finder.c: COM name of the port the program already has open */
 
 void listener_port_hint(const char *port) { copy_str(port_hint, port ? port : "", sizeof port_hint); }
+
+static u32 dev_hint_handle;             /* finder.c: the program's handle to an interface card's device */
+static char dev_hint_name[60];
+
+void listener_device_hint(u32 handle, const char *name)
+{
+    dev_hint_handle = handle;
+    copy_str(dev_hint_name, name ? name : "", sizeof dev_hint_name);
+}
 
 static void set_status(void)
 {
@@ -428,6 +438,22 @@ static int extract_res(int id, const char *name, char *path)
     copy_str(path, session_dir(), MAX_PATH);
     lstrcatA(path, "tick\\");
     lstrcatA(path, name);
+    /* already there, the same bytes: leave it (rewriting it makes a virus scanner check it again, and
+     * Windows refuses to start it meanwhile: seen on Windows 11, "access denied") */
+    h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+    if (h != INVALID_HANDLE_VALUE) {
+        int same = 0;
+        if (GetFileSize(h, 0) == n) {
+            u8 *buf = rt_alloc(n);
+            if (buf) {
+                DWORD got = 0;
+                same = ReadFile(h, buf, n, &got, 0) && got == n && !memcmp(buf, p, n);
+                rt_free(buf);
+            }
+        }
+        CloseHandle(h);
+        if (same) return 1;
+    }
     h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) {
         /* still in use by an earlier program of this session: fine if it is there */
@@ -556,7 +582,13 @@ static int make_ring(DWORD pid, int mode)
     ring->target_pid = pid;
     target_pid = pid;
     ring->pad[0] = (u32)mode;             /* 1 started by Tick, 2 attached */
-    ring->pad[2] = (g_cfg.rec_serial ? 0 : KIND_SERIAL) | (g_cfg.rec_net ? 0 : KIND_NET) | (g_cfg.rec_usb ? 0 : KIND_USB);
+    ring->pad[2] = (g_cfg.rec_serial ? 0 : KIND_SERIAL) | (g_cfg.rec_net ? 0 : KIND_NET) | (g_cfg.rec_usb ? 0 : KIND_USB) |
+                   (g_cfg.rec_card ? 0 : KIND_CARD);
+    if (mode == 2 && dev_hint_handle) {         /* attached: the card's device the finder saw open */
+        ring->dev_handle[0] = dev_hint_handle;
+        copy_str(ring->dev_name[0], dev_hint_name, sizeof ring->dev_name[0]);
+        ring->dev_seq = GetTickCount() | 1;     /* new each time: a hook left from an earlier listen sees it too */
+    }
     recev_reset();
     memset(&rc, 0, sizeof rc);
     {

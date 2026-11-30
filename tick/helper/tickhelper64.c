@@ -10,9 +10,11 @@
  * Exit code 0 = done.  The helper does nothing else and exits at once; the
  * DLL then writes into the shared ring Tick created (same layout as 32-bit).
  *   TickHelper64.exe find TICKPID              finding the program (finder.c): stays running;
- *       for every line "scan" on stdin it looks at the system's handle table (findscan.c; a
- *       32-bit process cannot read it reliably on 64-bit Windows) and answers on stdout:
+ *       for every line "scan" or "scan KINDS" (findscan.h FS_* bits) on stdin it looks at the
+ *       system's handle table (findscan.c; a 32-bit process cannot read it reliably on 64-bit
+ *       Windows) and answers on stdout:
  *         hit PID PORT          a process holding a serial port (PORT "COM1", or "-")
+ *         dev PID HANDLE NAME   a process holding a vendor driver's device ("Interface card")
  *         denied PID            a process in this session it could not look into
  *         done HANDLES FILES QUERIED MICROSECONDS STUCK      (or "fail")
  *       Ends when stdin closes (Tick stopped looking, or Tick ended) or Tick's process ends.
@@ -100,7 +102,7 @@ static u32 find_mode(u32 tick_pid)
     HANDLE tick = OpenProcess(SYNCHRONIZE, FALSE, tick_pid);
     char line[64];
     u32 n = 0;
-    fs_hit hits[16];
+    static fs_hit hits[16];         /* static: Tick has no stack probes, keep frames small */
     if (!in || in == INVALID_HANDLE_VALUE || !o || o == INVALID_HANDLE_VALUE) return 2;
     if (!fs_init()) { out(o, "fail\n"); return 10; }
     fs_exclude(tick_pid);
@@ -112,16 +114,20 @@ static u32 find_mode(u32 tick_pid)
         if (c != '\n') { if (n + 1 < sizeof line) line[n++] = c; continue; }
         line[n] = 0;
         n = 0;
-        if (lstrcmpA(line, "scan")) continue;
+        if (memcmp(line, "scan", 4) || (line[4] && line[4] != ' ')) continue;
+        fs_kinds(line[4] ? num(line + 5) : FS_SERIAL);        /* "scan" or "scan KINDS" (FS_* bits) */
         {
             fs_stats st;
             int k, nh = fs_scan(hits, 16, &st);
             sbuf b;
-            sb_init(&b, 512);
+            sb_init(&b, 1024);
             if (nh < 0) sb_str(&b, "fail\n");
             else {
                 for (k = 0; k < nh; k++) {
-                    sb_str(&b, "hit "); sb_u32(&b, hits[k].pid); sb_putc(&b, ' ');
+                    if (hits[k].kind == FS_DEVICE) {
+                        sb_str(&b, "dev "); sb_u32(&b, hits[k].pid); sb_putc(&b, ' ');
+                        sb_u32(&b, hits[k].handle); sb_putc(&b, ' ');
+                    } else { sb_str(&b, "hit "); sb_u32(&b, hits[k].pid); sb_putc(&b, ' '); }
                     sb_str(&b, hits[k].port[0] ? hits[k].port : "-"); sb_putc(&b, '\n');
                 }
                 for (k = 0; k < (int)st.ndenied; k++) { sb_str(&b, "denied "); sb_u32(&b, st.denied[k]); sb_putc(&b, '\n'); }

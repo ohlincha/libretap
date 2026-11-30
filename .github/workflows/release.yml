@@ -247,6 +247,7 @@ jobs:
           v=$(sed -n 's/.*TICK_VERSION *"\([^"]*\)".*/\1/p' src/*.h | head -1)
           mkdir -p dist/Tick
           cp build/Tick.exe build/TickEyes.exe README.md SAFETY.md dist/Tick/
+          (cd dist/Tick && sha256sum Tick.exe TickEyes.exe README.md SAFETY.md > SHA256SUMS && cat SHA256SUMS)
           (cd dist && zip -qr "Tick-${v:-dev}-Windows.zip" Tick)
           mkdir -p dist/TickTestKit/windows dist/TickTestKit/linux
           cp build/demo/DemoMeter.exe build/demo/DemoInstrument.exe dist/TickTestKit/windows/
@@ -279,6 +280,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           ls -l files
+          (cd files && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)     # every asset, for checking a copy (antivirus, sticks)
           tag="${GITHUB_REF#refs/tags/}"
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "LibreTap ${tag#v}" --notes "Installers for LibreTap ${tag#v}."
