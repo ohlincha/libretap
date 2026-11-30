@@ -28,9 +28,11 @@ Capture (the operator is at the instrument; you run these):
 
 ```
 LibreTapCLI ports [--json]                   what is plugged in: tap adapters, Pico, cameras, network, in sentences
-LibreTapCLI guess PORT [PORT]                baud rate, while the vendor software talks
-LibreTapCLI record [--a P --b P] [--baud N|auto] [--usb-pico PORT|auto] [--ethernet IFACE|auto [--instrument-ip IP]]
-                   [--camera ID|auto|none] [--name NAME] [--seconds S]      headless recording
+LibreTapCLI guess PORT [PORT] [--wait S]     baud rate and format (8N1, 7O1, 7E1) while the vendor software talks;
+                                             tells noise (a floating input, pickup) from traffic
+LibreTapCLI record [--a P --b P] [--baud N|auto] [--format 7O1] [--usb-pico PORT|auto] [--ethernet IFACE|auto …]
+                   [--camera ID|auto|none] [--name NAME] [--seconds S] [--wait S]      headless recording
+                   (--baud auto keeps listening until traffic comes; --wait S gives up after S seconds)
 LibreTapCLI status | start | mark "note" | sync | stop                      control the running recorder or window
 LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording live: new messages at once, repeats folded
 LibreTapCLI relabel REC --names A,B | --swap      fix the two sides' names afterwards (bytes untouched)
@@ -67,17 +69,33 @@ LibreTapCLI decode REC --protocol FILE [--unexplained]   sentences, and the % of
 LibreTapCLI match A B [--save] | decode-usb DUMP | pcap FILE
 ```
 
-Integrity checks you will see: bytes arriving faster than the baud rate allows are not traffic (a driver or
-adapter fault) and are set aside in `raw/impossible_<a|b>.bin` with a status line; after `stop` (and in
-`exchanges`, `hints`, `export`) LibreTap says when the timing shows that line b is the asking (PC) side, and
-analyses it that way; `relabel --swap` fixes the names. A USB capture that is almost all errors at full speed
+Integrity checks you will see:
+- **Noise is not traffic.** A line whose bytes are (nearly) all 0x00, 0xFF or 0xE0-like is a floating input or
+  electrical pickup: the lead is loose, or those pins do not carry RS-232 at all (the FTIR bench's I/O socket gave
+  725 509 bytes of 0xFF; a Shimadzu tap on the wrong pins gave 0x00/0xE0). LibreTap says so in a status line, in
+  `stats`/`export`, and `guess`/`--baud auto` refuse to name a speed from it. A quiet RS-232 line that is wired
+  right gives 0 bytes. **If `--baud auto` locks but the bytes look like noise, stop and run `guess`**: it settles
+  "no serial data on these leads" in 90 seconds. Auto-baud that is not sure listens twice; two different rates
+  mean noise ("no consistent rate").
+- Bytes arriving faster than the baud rate allows are set aside in `raw/impossible_<a|b>.bin` with a status line
+  (a floating input, or an adapter replaying its buffer after a reopen).
+- **7 data bits with parity**: some instruments use 7O1 or 7E1 (the Shimadzu UV-2101PC is 9600 7O1). Read as
+  8N1 they look like text with the 8th bit set at random; `guess` and `--baud auto` recognise this and record
+  with the right format. Give `--format 7O1` when you know it.
+- **Sides**: Tick sources and network/USB captures record the direction themselves and are never turned round. A
+  serial tap's lines (a = PC) are swapped in the analysis only on evidence: the content (one side sends
+  command-shaped messages like `REG:SCAN:DATA?`, the other never does) or a Tick source in the same recording
+  that carried the same bytes. Timing alone is not evidence (in a polling loop the PC may ask again 5 ms after an
+  answer while the instrument takes 150 ms); it is only mentioned. `stats`, `exchanges`, `diff` and `export` all
+  use the same orientation; `relabel --swap` changes the names in the recording itself.
+- `keyframes` leaves out telemetry (message kinds whose value changes on nearly every poll). A USB capture that is almost all errors at full speed
 means a low-speed device: record with `--usb-speed low`. `export --ai` works while recording continues.
 
 ## The workflow with the operator
 
 1. **Before**: ask what the instrument is, how it connects (RS-232, USB, Ethernet), what the vendor software is.
    `LibreTapCLI ports --json` to see what is plugged in. With a camera: `LibreTapCLI camera` until it says "Text
-   readable" (`camera optimise`; ask the operator to move the camera closer or square to the screen if not). For RS-232, start `record --baud auto` before the instrument and the vendor software are switched on (the connect handshake happens once; a `guess` run first would swallow it), and check which adapter carries which side from the traffic (ttyUSB numbering follows the order the adapters are found, so the labels can come out reversed).
+   readable" (`camera optimise`; ask the operator to move the camera closer or square to the screen if not). For RS-232, start `record` before the instrument and the vendor software are switched on (the connect handshake happens once). If you know the speed and format, give them (`--baud 9600 --format 8N1`): that records from the first byte. With `--baud auto` LibreTap keeps listening until traffic comes, but the bytes heard while it is finding the speed are not recorded. Check which adapter carries which side from the traffic (ttyUSB numbering follows the order the adapters are found, so the labels can come out reversed).
 2. **Record**: `LibreTapCLI record … &` (or the operator presses Record in the window), then `LibreTapCLI tail`
    in another terminal to see new messages as they come. Ask the operator to change
    **one setting at a time** in the vendor software. Before each change: `LibreTapCLI mark "integration time 1 s → 2 s"`

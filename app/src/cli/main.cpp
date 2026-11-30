@@ -49,16 +49,19 @@ not first (`guess` listens instead of recording). Then `mark` before every chang
   LibreTapCLI record [--a PORT --b PORT] [--baud N|auto] [--format 8N1] [--gap MS] [--names PC,INSTR]
                      [--camera ID|auto|none] [--every S] [--demo] [--out DIR] [--name NAME] [--note TEXT]
                      [--usb-pico PORT [--usb-speed full|low]] [--ethernet IFACE|auto [--instrument-ip IP]]
-                     [--seconds S]           record until `stop`, Ctrl-C or --seconds (no window needed)
-                                             (the tap is used when --a/--b are given, or when nothing else is)
+                     [--seconds S] [--wait S] record until `stop`, Ctrl-C or --seconds (no window needed)
+                                             (the tap is used when --a/--b are given, or when nothing else is;
+                                             --baud auto keeps listening until traffic comes, or --wait S; it finds
+                                             8N1, 7O1 and 7E1 and says so when only noise arrives)
   LibreTapCLI status                         the running LibreTap (window or record): recording? counts
   LibreTapCLI start                          start recording in the running window (its connections)
   LibreTapCLI mark [NOTE]                    mark this moment (what you are about to change)
   LibreTapCLI sync                           a manual clock sync (press Sync in Tick at the same moment)
   LibreTapCLI stop                           stop recording
   LibreTapCLI ports [--all]                  what is plugged in: serial adapters, cameras, in sentences
-  LibreTapCLI guess PORT [PORT] [--wait S]   find the baud rate while the link is busy (--wait: keep listening up
-                                             to S seconds until traffic comes); better: record with --baud auto
+  LibreTapCLI guess PORT [PORT] [--wait S]   find the baud rate and format (8N1/7O1/7E1) while the link is busy
+                                             (--wait: keep listening up to S seconds until traffic comes); tells
+                                             noise from traffic: if auto locks but the bytes look like noise, run this
   LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording as it grows: new messages as they arrive,
                                              repeats folded into a count every 10 s (--all: every message)
   LibreTapCLI relabel REC --names A,B | --swap   rename the serial tap's two sides (a, b) afterwards; bytes untouched
@@ -172,6 +175,7 @@ int cmdRecord(const QStringList& args) {
                   {QStringLiteral("name"), QStringLiteral("added to the folder name"), QStringLiteral("name")},
                   {QStringLiteral("note"), QStringLiteral("session note"), QStringLiteral("text")},
                   {QStringLiteral("seconds"), QStringLiteral("stop after"), QStringLiteral("s")},
+                  {QStringLiteral("wait"), QStringLiteral("with --baud auto: give up after S seconds without traffic"), QStringLiteral("s")},
                   {QStringLiteral("hex"), QStringLiteral("hex under each chunk")},
                   {QStringLiteral("usb-pico"), QStringLiteral("the Pico USB sniffer's port"), QStringLiteral("port")},
                   {QStringLiteral("usb-speed"), QStringLiteral("full or low"), QStringLiteral("speed"), QStringLiteral("full")},
@@ -214,11 +218,28 @@ int cmdRecord(const QStringList& args) {
         tc.portB = p.isSet(QStringLiteral("b")) ? p.value(QStringLiteral("b")) : g.b;
         if (tc.portA.isEmpty() || tc.portB.isEmpty()) return fail(g.sentence + QStringLiteral(" (or give --a and --b, or --demo)"));
         if (p.value(QStringLiteral("baud")) == QLatin1String("auto")) {
-            if (!gJson) out(QStringLiteral("finding the baud rate (keep the link busy)…"));
-            const BaudGuess bg = guessBaud({tc.portA, tc.portB}, 2.0);
+            // started before the instrument and its software, as it should be: keep listening until traffic comes
+            // (--wait S to give up after S seconds; Ctrl-C stops)
+            const double wait = p.isSet(QStringLiteral("wait")) ? p.value(QStringLiteral("wait")).toDouble() : -1;
+            std::signal(SIGINT, onSignal);
+            std::signal(SIGTERM, onSignal);
+            QElapsedTimer waited;
+            waited.start();
+            if (!gJson) out(QStringLiteral("finding the baud rate: start the instrument and its software now; listening until "
+                                           "traffic comes%1 (Ctrl-C stops)…")
+                                .arg(wait >= 0 ? QStringLiteral(" or %1 s have passed").arg(wait) : QString()));
+            BaudGuess bg;
+            QString lastSaid;
+            for (;;) {
+                bg = guessBaudChecked({tc.portA, tc.portB}, 2.0);
+                if (bg.baud || gStop || (wait >= 0 && waited.elapsed() / 1000.0 >= wait)) break;
+                if (!gJson && bg.sentence != lastSaid) out(bg.sentence + QStringLiteral(" Still listening…"));
+                lastSaid = bg.sentence;
+            }
             if (!gJson) out(bg.sentence);
             if (!bg.baud) return fail(bg.sentence);
             tc.line.baud = bg.baud;
+            LineFormat::parse(bg.format, &tc.line);
         } else {
             tc.line.baud = p.value(QStringLiteral("baud")).toInt();
         }
@@ -833,11 +854,12 @@ int cmdGuess(const QStringList& args) {
     waited.start();
     BaudGuess g;
     for (;;) {   // --wait: sweep again until something arrives
-        g = guessBaud(ports, seconds, [](int b) {
+        g = guessBaudChecked(ports, seconds, [](int b) {
             if (!gJson) std::fprintf(stderr, "listening at %d baud…\n", b);
         });
         if (g.baud || waited.elapsed() / 1000.0 >= wait || gStop) break;
-        if (!gJson) std::fprintf(stderr, "nothing yet; listening again (%.0f s left)\n", wait - waited.elapsed() / 1000.0);
+        if (!gJson) std::fprintf(stderr, "%s; listening again (%.0f s left)\n", g.noise ? "only noise so far" : "nothing yet",
+                                 wait - waited.elapsed() / 1000.0);
     }
     if (gJson) {
         QJsonObject o = g.toJson();
@@ -845,7 +867,9 @@ int cmdGuess(const QStringList& args) {
         outJson(o);
     } else {
         for (const auto& r : g.rows)
-            out(QStringLiteral("%1 baud: %2 bytes, %3% text  %4").arg(r.baud, 7).arg(r.bytes, 6).arg(int(r.text * 100), 3).arg(textView(r.sample)));
+            out(QStringLiteral("%1 baud: %2 bytes, %3% text %4 %5").arg(r.baud, 7).arg(r.bytes, 6).arg(int(r.text * 100), 3)
+                    .arg(r.look.noise() ? QStringLiteral("noise") : r.bytes ? r.look.format() : QStringLiteral("   "), 5)
+                    .arg(textView(r.sample)));
         out(g.sentence);
     }
     return g.baud ? 0 : 1;
