@@ -95,7 +95,12 @@ clean:
 # test helpers for Wine runs (use the normal mingw C runtime; not shipped)
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
             $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/mklink.exe $(B)/lnkdump.exe \
-            $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe
+            $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe \
+            $(B)/fakecard.exe $(B)/fakecard64.exe
+$(B)/fakecard.exe: tests/fakecard.c | $(B)
+	$(CC) -O2 -march=i486 $(OSVER) -o $@ $<
+$(B)/fakecard64.exe: tests/fakecard.c | $(B)
+	$(CC64) -O2 -o $@ $<
 $(B)/findtest-stall.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
 	$(CC64) -O2 -DFS_TEST_STALL=4000 -o $@ tests/findtest.c src/findscan.c
 $(B)/stuckprobe.exe: tests/stuckprobe.c | $(B)

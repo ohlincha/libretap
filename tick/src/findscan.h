@@ -1,4 +1,5 @@
-/* findscan.h - which processes hold an open serial port right now (Windows NT/2000 and later).
+/* findscan.h - which processes hold an open serial port (or, "Interface card", a device of a vendor
+ * driver) right now (Windows NT/2000 and later).
  *
  * Shared by Tick.exe (32-bit Windows: scans itself) and TickHelper64.exe (64-bit Windows: a 32-bit
  * process cannot read the handle table reliably, so Tick asks the helper; "find" mode).
@@ -11,17 +12,24 @@
  * HKLM\HARDWARE\DEVICEMAP\SERIALCOMM, which also turns "\Device\Serial0" into "COM1".  Never opens a
  * port, never sends anything to one.  Queries run in a worker thread with a watchdog: a query that
  * does not come back within a second (a synchronous handle with a read pending) is left behind
- * and that handle is not asked again. */
+ * and that handle is not asked again.
+ *
+ * Devices (FS_DEVICE): device type FILE_DEVICE_UNKNOWN, CONTROLLER, SCANNER, BUS_EXTENDER or a
+ * vendor type (0x8000 and up), named "\Device\Something" that is not one of Windows' own
+ * (devnames.h), and held by at most two programs (a device every program has open is not an
+ * instrument's card); a vendor type counts even when more programs hold it. */
 #ifndef FINDSCAN_H
 #define FINDSCAN_H
 #include "rt.h"
 
 #define FS_SERIAL 1
+#define FS_DEVICE 2     /* "Interface card": a device of a vendor driver (not Windows' own, not serial) */
 
 typedef struct {
     u32 pid;
-    u32 kind;           /* FS_SERIAL */
-    char port[24];      /* "COM1", or "" when the name is unknown */
+    u32 kind;           /* FS_SERIAL or FS_DEVICE */
+    u32 handle;         /* FS_DEVICE: the handle's value in that process */
+    char port[64];      /* FS_SERIAL: "COM1", or "" when the name is unknown; FS_DEVICE: "\Device\Name" */
 } fs_hit;
 
 typedef struct {
@@ -37,6 +45,7 @@ typedef struct {
 /* 0: not possible here (Windows 9x, ntdll functions missing, handle table unreadable) */
 int fs_init(void);
 void fs_exclude(u32 pid);           /* never report this process (Tick, the helper) */
+void fs_kinds(u32 kinds);           /* FS_SERIAL | FS_DEVICE: what fs_scan looks for (default FS_SERIAL) */
 /* hits: one per process (its first serial port); returns their number, -1 if the scan failed */
 int fs_scan(fs_hit *hits, int max, fs_stats *st);
 void fs_done(void);

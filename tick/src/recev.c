@@ -130,13 +130,15 @@ static int dev_index(const char *port)
     return -1;
 }
 
-/* "\\?\usb#vid_0403&pid_6001#..." -> usb-vid_0403-pid_6001; "/dev/bus/usb/001/004" -> usb-001-004 */
+/* "\\?\usb#vid_0403&pid_6001#..." -> usb-vid_0403-pid_6001; "/dev/bus/usb/001/004" -> usb-001-004;
+ * "\\.\FLIT0" and "\Device\FLIT0" (an interface card) -> dev-flit0 */
 static void dev_id(char *id, u32 cap, const char *path)
 {
     const char *p = path;
     u32 n = 0;
     int dashes = 0;
     if (!strncmp(p, "\\\\?\\", 4) || !strncmp(p, "\\\\.\\", 4)) p += 4;
+    else if (!strncmp(p, "\\Device\\", 8) || !strncmp(p, "\\DEVICE\\", 8) || !strncmp(p, "\\device\\", 8)) p += 8;
     else if (!strncmp(p, "/dev/bus/usb/", 13)) { copy_str(id, "usb-", cap); n = 4; p += 13; }
     else if (!strncmp(p, "/dev/", 5)) p += 5;
     for (; *p && n + 1 < cap; p++) {

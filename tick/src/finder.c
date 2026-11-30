@@ -83,6 +83,8 @@ static void helper_close(helper64 *h)
     h->have = 0;
 }
 
+static DWORD helper_err, helper_err_told;     /* why helper_open failed: ~0 = could not write the file */
+
 static int helper_open(helper64 *h)
 {
     HMODULE k = GetModuleHandleA("kernel32.dll");
@@ -95,12 +97,13 @@ static int helper_open(helper64 *h)
     sbuf cmd;
     int ok;
     memset(h, 0, sizeof *h);
+    helper_err = 0xffffffffu;
     if (!cp || !listener_extract(IDR_HELPER64, "TickHelper64.exe", exe)) return 0;
     sa.nLength = sizeof sa;
     sa.lpSecurityDescriptor = 0;
     sa.bInheritHandle = TRUE;
-    if (!cp(&in_r, &in_w, &sa, 0)) return 0;
-    if (!cp(&out_r, &out_w, &sa, 0)) { CloseHandle(in_r); CloseHandle(in_w); return 0; }
+    if (!cp(&in_r, &in_w, &sa, 0)) { helper_err = GetLastError(); return 0; }
+    if (!cp(&out_r, &out_w, &sa, 0)) { helper_err = GetLastError(); CloseHandle(in_r); CloseHandle(in_w); return 0; }
     /* Tick's own ends must not be inherited, or the helper would never see its stdin close */
     DuplicateHandle(me, in_w, me, &h->to, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
     DuplicateHandle(me, out_r, me, &h->from, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE);
@@ -115,6 +118,7 @@ static int helper_open(helper64 *h)
     sb_u32(&cmd, GetCurrentProcessId());
     ok = cmd.p && h->to && h->from &&
          CreateProcessA(0, cmd.p, 0, 0, TRUE, 0x08000000 /* CREATE_NO_WINDOW */, 0, 0, &si, &pi);
+    helper_err = ok ? 0 : GetLastError();
     sb_free(&cmd);
     CloseHandle(in_r);
     CloseHandle(out_w);
@@ -163,20 +167,23 @@ static int helper_line(helper64 *h, char *line, u32 cap, DWORD deadline, HANDLE 
     }
 }
 
-static int helper_scan(helper64 *h, fs_hit *hits, int max, fs_stats *st, HANDLE stop)
+static int helper_scan(helper64 *h, u32 fskinds, fs_hit *hits, int max, fs_stats *st, HANDLE stop)
 {
-    char line[128];
+    char line[160], cmd[16] = "scan 0\n";
     DWORD w, deadline = GetTickCount() + 15000;
     int nh = 0;
     memset(st, 0, sizeof *st);
-    if (!WriteFile(h->to, "scan\n", 5, &w, 0) || w != 5) return -1;
+    cmd[5] = (char)('0' + (fskinds & 7));
+    if (!WriteFile(h->to, cmd, 7, &w, 0) || w != 7) return -1;
     while (helper_line(h, line, sizeof line, deadline, stop)) {
         const char *p = line;
-        if (!memcmp(line, "hit ", 4) && nh < max) {
+        int dev = !memcmp(line, "dev ", 4);
+        if ((dev || !memcmp(line, "hit ", 4)) && nh < max) {
             u32 i = 0;
             p += 4;
             hits[nh].pid = num(&p);
-            hits[nh].kind = FS_SERIAL;
+            hits[nh].kind = dev ? FS_DEVICE : FS_SERIAL;
+            hits[nh].handle = dev ? num(&p) : 0;
             while (*p == ' ') p++;
             if (!(p[0] == '-' && !p[1])) for (; *p && i + 1 < sizeof hits[nh].port; p++) hits[nh].port[i++] = *p;
             hits[nh].port[i] = 0;
@@ -201,10 +208,27 @@ static int helper_scan(helper64 *h, fs_hit *hits, int max, fs_stats *st, HANDLE 
 
 typedef struct { u32 pid; u32 fails; DWORD next; } backoff;
 
-static void port_words(sbuf *b, const char *port)
+static void port_words(sbuf *b, const fs_hit *h)
 {
-    if (port[0]) { sb_str(b, " on "); sb_str(b, port); }
+    if (h->kind == FS_DEVICE) { sb_str(b, " on device "); sb_str(b, h->port); }
+    else if (h->port[0]) { sb_str(b, " on "); sb_str(b, h->port); }
     else sb_str(b, " on a serial port");
+}
+
+/* what the finder waits for, in the operator's words */
+static void waiting_words(sbuf *b, int kinds)
+{
+    sb_str(b, "Waiting for a program to open ");
+    if ((kinds & FIND_SERIAL) && (kinds & FIND_CARD)) sb_str(b, "a serial port or an interface card...");
+    else if (kinds & FIND_CARD) sb_str(b, "an interface card (a device of the instrument's own driver)...");
+    else sb_str(b, "a serial port...");
+}
+
+/* a DOS vendor program: Windows runs it inside NTVDM.EXE, which does its port I/O */
+static void dos_words(sbuf *b, const char *name)
+{
+    if (!lstrcmpiA(name, "ntvdm.exe"))
+        sb_str(b, "\r\nThis is a DOS program running under NTVDM; NTVDM does its port I/O and that is what is recorded.");
 }
 
 static void pid_name(u32 pid, char *name)
@@ -236,6 +260,32 @@ static void extra_kinds(sbuf *b, int kinds)
 {
     if (kinds & FIND_USB) sb_str(b, "\r\nUSB: finding the program by itself is not built yet.");
     else if (kinds & FIND_NET) sb_str(b, "\r\nNetwork: use a mirroring switch with LibreTap.");
+}
+
+typedef struct { DWORD pid; int found; } winq;
+
+static BOOL CALLBACK window_of(HWND w, LPARAM l)
+{
+    winq *q = (winq *)l;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid == q->pid && IsWindowVisible(w)) { q->found = 1; return FALSE; }
+    return TRUE;
+}
+
+/* 1: the process shows a window on the desktop */
+static int has_window(DWORD pid)
+{
+    winq q;
+    q.pid = pid;
+    q.found = 0;
+    EnumWindows(window_of, (LPARAM)&q);
+    return q.found;
+}
+
+static u32 fs_kinds_of(int kinds)
+{
+    return ((kinds & FIND_SERIAL) ? FS_SERIAL : 0) | ((kinds & FIND_CARD) ? FS_DEVICE : 0);
 }
 
 /* the finder thread's tables (about 13 kB) live on the heap: Tick is built without stack probes, and a
@@ -307,19 +357,34 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             sbuf e;
             sb_init(&e, 200);
             sb_str(&e, attached_name);
-            sb_str(&e, " has ended. Waiting for a program to open a serial port...");
+            sb_str(&e, " has ended. ");
+            waiting_words(&e, a->kinds);
             set_status(g, e.p ? e.p : "");
             sb_free(&e);
             attached_pid = 0;
             listener_port_hint("");
+            listener_device_hint(0, "");
         }
         if (is64 && !hp.proc && !helper_open(&hp)) {
-            set_status(g, "Tick could not start TickHelper64.exe to look for the program (session folder "
-                          "not writable?). Use Settings, \"Start a program\".");
-            delay = 5000;
+            sbuf e;
+            sb_init(&e, 300);
+            sb_str(&e, helper_err == 0xffffffffu
+                           ? "Tick could not write TickHelper64.exe into the session folder to look for the program"
+                           : "Windows did not start TickHelper64.exe, which looks for the program (error ");
+            if (helper_err != 0xffffffffu) {
+                sb_u32(&e, helper_err);
+                sb_str(&e, helper_err == 225 ? ": a virus scanner blocked it)"
+                           : helper_err == 5 || helper_err == 32 ? ": a virus scanner may still be checking it)" : ")");
+            }
+            sb_str(&e, ". Trying again; if this stays, use Settings, \"Start a program\".");
+            set_status(g, e.p ? e.p : "");
+            if (helper_err != helper_err_told) { ev_status("error", e.p ? e.p : ""); helper_err_told = helper_err; }
+            sb_free(&e);
+            delay = helper_err == 5 || helper_err == 32 ? 1000 : 5000;
             continue;
         }
-        nh = is64 ? helper_scan(&hp, hits, 16, &st, a->stop) : fs_scan(hits, 16, &st);
+        if (!is64) fs_kinds(fs_kinds_of(a->kinds));
+        nh = is64 ? helper_scan(&hp, fs_kinds_of(a->kinds), hits, 16, &st, a->stop) : fs_scan(hits, 16, &st);
         if (WaitForSingleObject(a->stop, 0) == WAIT_OBJECT_0) break;
         if (nh < 0) {
             if (is64) helper_close(&hp);            /* start it again next round */
@@ -329,7 +394,10 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         }
         if (first) {
             sb_init(&b, 200);
-            sb_str(&b, "Finder: looking for programs that use a serial port (");
+            sb_str(&b, (a->kinds & FIND_SERIAL) && (a->kinds & FIND_CARD)
+                           ? "Finder: looking for programs that use a serial port or an interface card ("
+                           : (a->kinds & FIND_CARD) ? "Finder: looking for programs that use an interface card ("
+                           : "Finder: looking for programs that use a serial port (");
             sb_u32(&b, st.handles); sb_str(&b, " handles, ");
             sb_u32(&b, st.files); sb_str(&b, " file handles of other programs looked at in ");
             sb_u32(&b, st.us / 1000); sb_str(&b, " ms");
@@ -369,17 +437,22 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 hits[k] = hits[--nh];
             } else k++;
         }
-        for (k = 0; k < nh && pick < 0; k++) {
+        for (k = 0; k < nh; k++) {
             int i, wait = 0;
             if (hits[k].pid == GetCurrentProcessId() || hits[k].pid == hp.pid) continue;
             for (i = 0; i < nback; i++)
                 if (back[i].pid == hits[k].pid && (long)(GetTickCount() - back[i].next) < 0) wait = 1;
-            if (!wait) pick = k;
+            if (wait) continue;
+            /* a serial port first; among interface-card devices, a program with a window (the vendor
+             * program the operator works with) before a background utility that holds some device */
+            if (pick < 0 || (hits[pick].kind == FS_DEVICE &&
+                             (hits[k].kind == FS_SERIAL || (!has_window(hits[pick].pid) && has_window(hits[k].pid)))))
+                pick = k;
         }
         if (pick < 0) {
             if (nh) continue;                       /* only programs Tick could not listen to: keep that text */
             sb_init(&b, 300);
-            sb_str(&b, "Waiting for a program to open a serial port...");
+            waiting_words(&b, a->kinds);
             if (skipped) {
                 sb_str(&b, "\r\n");
                 sb_str(&b, skipped_port[0] ? skipped_port : "A serial port");
@@ -421,9 +494,9 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             sb_str(&b, "Tick found ");
             sb_str(&b, name);
             sb_str(&b, " (process "); sb_u32(&b, pid); sb_putc(&b, ')');
-            port_words(&b, hits[pick].port);
+            port_words(&b, &hits[pick]);
             if (nh > 1) {
-                sb_str(&b, "; other programs with a serial port open:");
+                sb_str(&b, (a->kinds & FIND_CARD) ? "; other programs found:" : "; other programs with a serial port open:");
                 for (k = 0; k < nh; k++) {
                     char o[MAX_PATH];
                     if (k == pick) continue;
@@ -437,15 +510,29 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             sb_reset(&b);
             if (WaitForSingleObject(a->stop, 0) == WAIT_OBJECT_0) { sb_free(&b); break; }
             err[0] = 0;
-            listener_port_hint(hits[pick].port);
+            if (hits[pick].kind == FS_DEVICE) {
+                listener_port_hint("");
+                listener_device_hint(hits[pick].handle, hits[pick].port);
+            } else {
+                listener_port_hint(hits[pick].port);
+                listener_device_hint(0, "");
+            }
             if (attach_process(pid, name, err, sizeof err)) {
                 attached_pid = pid;
                 copy_str(attached_name, name, sizeof attached_name);
                 copy_str(attached_port, hits[pick].port, sizeof attached_port);
                 sb_str(&b, "Listening to "); sb_str(&b, name);
                 sb_str(&b, " (process "); sb_u32(&b, pid); sb_putc(&b, ')');
-                port_words(&b, hits[pick].port);
-                if (nh > 1) { sb_str(&b, " ("); sb_u32(&b, (u32)nh - 1); sb_str(&b, " other program(s) with a serial port too)"); }
+                port_words(&b, &hits[pick]);
+                if (nh > 1) { sb_str(&b, " ("); sb_u32(&b, (u32)nh - 1); sb_str(&b, " other program(s) found too)"); }
+                dos_words(&b, name);
+                {
+                    sbuf d;
+                    sb_init(&d, 200);
+                    dos_words(&d, name);
+                    if (d.p && d.p[0]) ev_status("status", d.p + 2);
+                    sb_free(&d);
+                }
                 set_status(g, b.p ? b.p : "");
             } else {
                 int i;
@@ -492,13 +579,13 @@ int finder_start(int kinds)
     flock();
     g = ++gen;
     funlock();
-    if (!(kinds & (FIND_SERIAL | FIND_USB | FIND_NET))) { set_status(g, ""); return 0; }
+    if (!(kinds & (FIND_SERIAL | FIND_USB | FIND_NET | FIND_CARD))) { set_status(g, ""); return 0; }
     if (g_win9x) {
         set_status(g, "Finding the program automatically needs Windows 2000 or later. "
                       "Use Settings, \"Start a program\".");
         return 0;
     }
-    if (!(kinds & FIND_SERIAL)) {
+    if (!(kinds & (FIND_SERIAL | FIND_CARD))) {
         sb_init(&b, 200);
         if (kinds & FIND_USB)
             sb_str(&b, "USB: finding the program by itself is not built yet. Use Settings, \"Start a program\".");
@@ -515,7 +602,10 @@ int finder_start(int kinds)
     a->refs = 2;
     a->stop = CreateEventA(0, TRUE, FALSE, 0);
     if (!a->stop) { rt_free(a); return 0; }
-    set_status(g, "Waiting for a program to open a serial port...");
+    sb_init(&b, 120);
+    waiting_words(&b, kinds);
+    set_status(g, b.p ? b.p : "");
+    sb_free(&b);
     cur_arg = a;
     th_finder = CreateThread(0, 0, finder_thread, a, 0, &id);
     if (!th_finder) { CloseHandle(a->stop); rt_free(a); cur_arg = 0; return 0; }

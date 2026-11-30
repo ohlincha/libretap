@@ -34,6 +34,9 @@ DWORD listener_pid(void);               /* process listened to, 0 if none */
 const char *listener_program(void);     /* its exe name */
 int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
 void listener_port_hint(const char *port);  /* finder.c, before attach_process: "COM1" or "" */
+/* finder.c, before attach_process: the program's open handle to an interface card's device and its
+ * name ("\Device\Name"); the hook records that handle's calls (0, "": none) */
+void listener_device_hint(u32 handle, const char *name);
 
 /* ---- choosing the program (programs.c) ---- */
 void programs_dialog(HINSTANCE hi);     /* "Start a program..." */

@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "findscan.h"
+#include "devnames.h"
 
 /* ---------------- ntdll, the parts used ---------------- */
 
@@ -38,10 +39,16 @@ static REGCLOSE p_regclose;
 #define DEV_PIPE    0x11        /* FILE_DEVICE_NAMED_PIPE: never asked for its name */
 #define DEV_UNKNOWN 0x22
 #define DEV_MODEM   0x2B
+#define DEV_CONTROLLER   0x04
+#define DEV_SCANNER      0x19
+#define DEV_BUS_EXTENDER 0x2A
+#define DEV_VENDOR  0x8000      /* 0x8000 and up: types of the vendors' own drivers */
 
 /* ---------------- state ---------------- */
 
 static int ready, use_ex, file_type = -1, is_wine;
+static u32 kinds = FS_SERIAL;
+static char test_card[40];      /* TICK_TEST_CARD_NAME (test only): this \Device\ name counts as a card */
 static u32 self_pid, my_session = 0xffffffffu;
 static u32 excl[8];
 static int nexcl;
@@ -61,7 +68,8 @@ static DWORD sc_loaded;
 #define V_STUCK   2             /* a query did not come back: never asked again */
 #define V_DENIED  3             /* could not open its process */
 #define V_RETRY   4             /* not asked this time (too many stuck workers): ask next scan */
-typedef struct { UINT_PTR obj; u32 pid, h; u8 used, v; char port[14]; } centry;
+#define V_DEVICE  5             /* a vendor driver's device (port = its \Device\ name) */
+typedef struct { UINT_PTR obj; u32 pid, h; u8 used, v; u16 dtype; char port[48]; } centry;
 static centry *tab[2];
 static u32 tabcap[2], cur_tab;
 
@@ -193,7 +201,7 @@ static int find_file_type(void)
 
 /* ---------------- the worker: duplicate, ask, close ---------------- */
 
-typedef struct { u32 pid; UINT_PTR h; UINT_PTR obj; u8 v; char port[14]; } fs_item;
+typedef struct { u32 pid; UINT_PTR h; UINT_PTR obj; u8 v; u16 dtype; char port[48]; } fs_item;
 
 #define J_RUNNING   0
 #define J_DONE      1
@@ -258,17 +266,38 @@ static void ask(HANDLE proc, fs_item *it)
         st = p_qvif(d, &io, &di, sizeof di, 4);
     }
     if (st >= 0) {
+        int named = -1;         /* -1: not asked yet */
+        it->dtype = (u16)(di.type > 0xffff ? 0xffff : di.type);
         if (di.type == DEV_SERIAL) {
-            it->v = V_SERIAL;
-            if (object_name(d, name, sizeof name)) serialcomm_port(name, it->port, sizeof it->port);
+            if (kinds & FS_SERIAL) {
+                it->v = V_SERIAL;
+                if (object_name(d, name, sizeof name)) serialcomm_port(name, it->port, sizeof it->port);
+            }
         } else if (di.type == DEV_UNKNOWN || di.type == DEV_MODEM) {
             /* USB-serial drivers that do not call themselves serial ports: listed in SERIALCOMM */
-            int named = object_name(d, name, sizeof name) && name[0];
-            if (named && serialcomm_port(name, it->port, sizeof it->port)) it->v = V_SERIAL;
-            /* WINE ONLY (the test harness; never true on Windows): Wine reports a COM port backed by
-             * a Unix pseudo-terminal as FILE_DEVICE_UNKNOWN with no name, see ntdll's
-             * get_device_info (only /dev/ttyS* has the tty major number) */
-            else if (is_wine && di.type == DEV_UNKNOWN && !named) it->v = V_SERIAL;
+            named = object_name(d, name, sizeof name) && name[0];
+            if (kinds & FS_SERIAL) {
+                if (named && serialcomm_port(name, it->port, sizeof it->port)) it->v = V_SERIAL;
+                /* WINE ONLY (the test harness; never true on Windows): Wine reports a COM port backed by
+                 * a Unix pseudo-terminal as FILE_DEVICE_UNKNOWN with no name, see ntdll's
+                 * get_device_info (only /dev/ttyS* has the tty major number) */
+                else if (is_wine && di.type == DEV_UNKNOWN && !named) it->v = V_SERIAL;
+            }
+        }
+        /* "Interface card": a vendor driver's device */
+        if (it->v == V_NONE && (kinds & FS_DEVICE)) {
+            int cand = di.type == DEV_UNKNOWN || di.type == DEV_CONTROLLER || di.type == DEV_SCANNER ||
+                       di.type == DEV_BUS_EXTENDER || di.type >= DEV_VENDOR;
+            /* test only: the stand-in devices the tests use (null device 0x15, a disk 0x07) are asked too */
+            if (cand || (test_card[0] && (di.type == 0x15 || di.type == 0x07))) {
+                if (named < 0) named = object_name(d, name, sizeof name) && name[0];
+                if (named && devname_prefix(name, "\\device\\")) {
+                    const char *n = name + 8;
+                    if (test_card[0] && ieq(n, test_card)) cand = 1;            /* test only */
+                    else if (cand && (devname_windows(n) || devname_usb(n) || (di.type == DEV_UNKNOWN && !*n))) cand = 0;
+                    if (cand) { it->v = V_DEVICE; cpy(it->port, name, sizeof it->port); }
+                }
+            }
         }
     }
     CloseHandle(d);
@@ -494,6 +523,14 @@ void fs_exclude(u32 pid)
     if (nexcl < 8) excl[nexcl++] = pid;
 }
 
+void fs_kinds(u32 k)
+{
+    if (!k) k = FS_SERIAL;
+    if (k == kinds) return;
+    kinds = k;
+    if (tab[cur_tab]) memset(tab[cur_tab], 0, tabcap[cur_tab] * sizeof(centry));     /* verdicts were for other kinds */
+}
+
 /* Tick started as administrator: also look into services (the vendor's instrument server may run
  * as one).  Only works when the account has the privilege; otherwise nothing changes. */
 static void enable_debug_privilege(HMODULE adv)
@@ -540,6 +577,9 @@ int fs_init(void)
         enable_debug_privilege(adv);
     }
     QueryPerformanceFrequency(&qpf);
+    if (!GetEnvironmentVariableA("TICK_TEST_CARD_NAME", test_card, sizeof test_card) ||
+        lstrlenA(test_card) >= (int)sizeof test_card - 1)
+        test_card[0] = 0;
     self_pid = GetCurrentProcessId();
     if (p_pid2ses) { DWORD s; if (p_pid2ses(self_pid, &s)) my_session = s; }
     InitializeCriticalSection(&sc_cs);
@@ -554,6 +594,49 @@ int fs_init(void)
     load_serialcomm();
     ready = 1;
     return 1;
+}
+
+/* "Interface card" hits from table t: one per process not already in hits[]; a device that more than
+ * two programs hold is left out (unless its type is a vendor's own: 0x8000 and up) */
+typedef struct { char name[48]; u32 pid[3]; u32 npid; } devcount;
+
+static void device_hits(int t, fs_hit *hits, int max, int *nh)
+{
+    devcount *dc = rt_alloc(64 * (u32)sizeof(devcount));
+    u32 ndc = 0, i, j;
+    if (!dc) return;
+    for (i = 0; i < tabcap[t]; i++) {           /* how many programs hold each device */
+        centry *e = &tab[t][i];
+        if (!e->used || e->v != V_DEVICE) continue;
+        for (j = 0; j < ndc && !ieq(dc[j].name, e->port); j++) ;
+        if (j == ndc) {
+            if (ndc == 64) continue;
+            cpy(dc[ndc].name, e->port, sizeof dc[ndc].name);
+            dc[ndc].npid = 0;
+            ndc++;
+        }
+        if (dc[j].npid < 3) {                   /* distinct programs, counted up to 3 */
+            u32 k;
+            for (k = 0; k < dc[j].npid && dc[j].pid[k] != e->pid; k++) ;
+            if (k == dc[j].npid) dc[j].pid[dc[j].npid++] = e->pid;
+        }
+    }
+    for (i = 0; i < tabcap[t]; i++) {
+        centry *e = &tab[t][i];
+        int k;
+        if (!e->used || e->v != V_DEVICE) continue;
+        for (k = 0; k < *nh; k++) if (hits[k].pid == e->pid) break;
+        if (k < *nh || *nh >= max) continue;
+        for (j = 0; j < ndc && !ieq(dc[j].name, e->port); j++) ;
+        if (j < ndc && dc[j].npid > 2 && e->dtype < DEV_VENDOR && !(test_card[0] && ieq(e->port + 8, test_card)))
+            continue;
+        hits[*nh].pid = e->pid;
+        hits[*nh].kind = FS_DEVICE;
+        hits[*nh].handle = e->h;
+        cpy(hits[*nh].port, e->port, sizeof hits[*nh].port);
+        (*nh)++;
+    }
+    rt_free(dc);
 }
 
 int fs_scan(fs_hit *hits, int max, fs_stats *st)
@@ -598,9 +681,9 @@ int fs_scan(fs_hit *hits, int max, fs_stats *st)
         if ((int)type != file_type || excluded(pid) || !(access & 3) || is_denied(pid)) continue;
         o = cache_find((int)cur_tab, obj, pid, (u32)h);
         e = cache_put(nt, obj, pid, (u32)h);
-        if (o && o->v != V_RETRY) { e->v = o->v; memcpy(e->port, o->port, sizeof e->port); continue; }
+        if (o && o->v != V_RETRY) { e->v = o->v; e->dtype = o->dtype; memcpy(e->port, o->port, sizeof e->port); continue; }
         if (nq < nfiles) {
-            q[nq].pid = pid; q[nq].h = h; q[nq].obj = obj; q[nq].v = V_RETRY; q[nq].port[0] = 0;
+            q[nq].pid = pid; q[nq].h = h; q[nq].obj = obj; q[nq].v = V_RETRY; q[nq].dtype = 0; q[nq].port[0] = 0;
             nq++;
         }
     }
@@ -610,6 +693,7 @@ int fs_scan(fs_hit *hits, int max, fs_stats *st)
     for (i = 0; i < nq; i++) {
         centry *e = cache_put(nt, q[i].obj, q[i].pid, (u32)q[i].h);
         e->v = q[i].v;
+        e->dtype = q[i].dtype;
         memcpy(e->port, q[i].port, sizeof e->port);
         if (q[i].v == V_DENIED && !is_denied(q[i].pid) && ndenied < 64) {
             DWORD s = 0xfffffffeu;
@@ -632,9 +716,11 @@ int fs_scan(fs_hit *hits, int max, fs_stats *st)
         if (nh >= max) continue;
         hits[nh].pid = e->pid;
         hits[nh].kind = FS_SERIAL;
+        hits[nh].handle = 0;
         cpy(hits[nh].port, e->port, sizeof hits[nh].port);
         nh++;
     }
+    if (kinds & FS_DEVICE) device_hits(nt, hits, max, &nh);
     for (k = 0; k < ndenied && st->ndenied < 8; k++)
         if (denied[k].same_session) st->denied[st->ndenied++] = denied[k].pid;
     st->stuck = stuck_total;

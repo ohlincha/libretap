@@ -23,9 +23,10 @@
 #define IDC_STAT3  107
 #define IDC_PROG   108
 #define IDC_ADV    109
-#define IDC_FSER   110          /* what to record: serial / USB / network */
+#define IDC_FSER   110          /* what to record: serial / USB / network / interface card */
 #define IDC_FUSB   111
 #define IDC_FNET   112
+#define IDC_FCARD  113
 
 tick_cfg g_cfg;
 HWND g_hwnd;
@@ -34,7 +35,7 @@ int g_win9x;
 DWORD g_winver;
 
 static HINSTANCE hinst;
-static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3, h_fser, h_fusb, h_fnet;
+static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3, h_fser, h_fusb, h_fnet, h_fcard;
 static HFONT f_clock, f_small, f_button, f_text;
 static int S100 = 100;                  /* DPI scale in percent */
 static char clock_text[32], last_msg[160];
@@ -61,10 +62,11 @@ static void update_status_later(void);
  * everything); a program the operator started or picked: everything (tick_start_recording) */
 static void cfg_sync_kinds(void)
 {
-    int any = g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net;
+    int any = g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net || g_cfg.find_card;
     g_cfg.rec_serial = !any || g_cfg.find_serial;
     g_cfg.rec_usb = !any || g_cfg.find_usb;
     g_cfg.rec_net = !any || g_cfg.find_net;
+    g_cfg.rec_card = !any || g_cfg.find_card;
 }
 
 void cfg_load(void)
@@ -83,6 +85,7 @@ void cfg_load(void)
     g_cfg.find_serial = GetPrivateProfileIntA("tick", "find_serial", 1, ini_path) != 0;
     g_cfg.find_usb = GetPrivateProfileIntA("tick", "find_usb", 0, ini_path) != 0;
     g_cfg.find_net = GetPrivateProfileIntA("tick", "find_net", 0, ini_path) != 0;
+    g_cfg.find_card = GetPrivateProfileIntA("tick", "find_card", 0, ini_path) != 0;
     cfg_sync_kinds();
     if (g_cfg.interval_ms < 100) g_cfg.interval_ms = 100;
     if (g_cfg.interval_ms > 600000) g_cfg.interval_ms = 600000;
@@ -116,6 +119,7 @@ int cfg_save(void)
     ok = ok && put_int("find_serial", (u32)g_cfg.find_serial);
     ok = ok && put_int("find_usb", (u32)g_cfg.find_usb);
     ok = ok && put_int("find_net", (u32)g_cfg.find_net);
+    ok = ok && put_int("find_card", (u32)g_cfg.find_card);
     return ok != 0;
 }
 
@@ -150,12 +154,12 @@ static void status_line3(sbuf *b, int rec)
         sb_str(b, fs);
         if (listener_program()[0]) { sb_str(b, "\r\n"); sb_str(b, listener_status()); }   /* "X has ended." */
     } else if (rec && listener_program()[0]) sb_str(b, listener_status());
-    else if (rec) sb_str(b, "Recording the screen only (Serial, USB, Network not ticked).");
+    else if (rec) sb_str(b, "Recording the screen only (Serial, USB, Network, Interface card not ticked).");
     else if (listener_program()[0]) sb_str(b, listener_status());
-    else if (g_win9x && (g_cfg.find_serial || g_cfg.find_usb))
+    else if (g_win9x && (g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_card))
         sb_str(b, "Windows 95/98: Tick cannot find the program itself. Start it from Settings, "
                   "\"Start a program\".");
-    else if (g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net)
+    else if (g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_net || g_cfg.find_card)
         sb_str(b, "Press Record. Tick finds the program that uses the instrument and listens to it.");
     else sb_str(b, "Nothing ticked: Tick records the screen only.");
 #endif
@@ -208,7 +212,7 @@ static void update_buttons(void)
     SetWindowTextA(h_start, rec ? "Stop" : "Record");
     EnableWindow(h_mark, rec);
     EnableWindow(h_sync, rec);
-    if (h_fser) { EnableWindow(h_fser, !rec); EnableWindow(h_fusb, !rec); EnableWindow(h_fnet, !rec); }
+    if (h_fser) { EnableWindow(h_fser, !rec); EnableWindow(h_fusb, !rec); EnableWindow(h_fnet, !rec); EnableWindow(h_fcard, !rec); }
     InvalidateRect(g_hwnd, 0, FALSE);
     update_status();
 }
@@ -264,14 +268,15 @@ int tick_start_recording(void)
 #ifndef TICK_SCREEN_ONLY
     finder_stop();
 #endif
-    g_cfg.rec_serial = g_cfg.rec_usb = g_cfg.rec_net = 1;
+    g_cfg.rec_serial = g_cfg.rec_usb = g_cfg.rec_net = g_cfg.rec_card = 1;
     return start_recording(0);
 }
 
 #ifndef TICK_SCREEN_ONLY
 static int find_kinds(void)
 {
-    return (g_cfg.find_serial ? FIND_SERIAL : 0) | (g_cfg.find_usb ? FIND_USB : 0) | (g_cfg.find_net ? FIND_NET : 0);
+    return (g_cfg.find_serial ? FIND_SERIAL : 0) | (g_cfg.find_usb ? FIND_USB : 0) | (g_cfg.find_net ? FIND_NET : 0) |
+           (g_cfg.find_card ? FIND_CARD : 0);
 }
 #endif
 
@@ -403,13 +408,15 @@ static void create_controls(void)
     f_text = font(13, 0, "Arial");
     int k = KINDS_H;            /* the Serial / USB / Network row above the buttons (not in TickEyes) */
 #ifndef TICK_SCREEN_ONLY
-    mk("STATIC", "Instrument on:", SS_LEFT, 10, 94, 110, 16, -1, f_text);
-    h_fser = mk("BUTTON", "Serial", BS_AUTOCHECKBOX | WS_TABSTOP, 124, 92, 70, 18, IDC_FSER, f_text);
-    h_fusb = mk("BUTTON", "USB", BS_AUTOCHECKBOX | WS_TABSTOP, 208, 92, 60, 18, IDC_FUSB, f_text);
-    h_fnet = mk("BUTTON", "Network", BS_AUTOCHECKBOX | WS_TABSTOP, 282, 92, 100, 18, IDC_FNET, f_text);
+    mk("STATIC", "Instrument on:", SS_LEFT, 10, 94, 84, 16, -1, f_text);
+    h_fser = mk("BUTTON", "Serial", BS_AUTOCHECKBOX | WS_TABSTOP, 94, 92, 56, 18, IDC_FSER, f_text);
+    h_fusb = mk("BUTTON", "USB", BS_AUTOCHECKBOX | WS_TABSTOP, 152, 92, 46, 18, IDC_FUSB, f_text);
+    h_fnet = mk("BUTTON", "Network", BS_AUTOCHECKBOX | WS_TABSTOP, 200, 92, 72, 18, IDC_FNET, f_text);
+    h_fcard = mk("BUTTON", "Interface card", BS_AUTOCHECKBOX | WS_TABSTOP, 274, 92, 116, 18, IDC_FCARD, f_text);
     SendMessageA(h_fser, BM_SETCHECK, g_cfg.find_serial ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageA(h_fusb, BM_SETCHECK, g_cfg.find_usb ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageA(h_fnet, BM_SETCHECK, g_cfg.find_net ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageA(h_fcard, BM_SETCHECK, g_cfg.find_card ? BST_CHECKED : BST_UNCHECKED, 0);
 #endif
     h_start = mk("BUTTON", "Record", BS_PUSHBUTTON | WS_TABSTOP, 10, 92 + k, 190, 48, IDC_START, f_button);
     h_mark = mk("BUTTON", "Mark", BS_PUSHBUTTON | WS_TABSTOP, 208, 92 + k, 88, 48, IDC_MARK, f_button);
@@ -720,11 +727,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_SYNC: do_sync(); SetFocus(h_note); return 0;
 #ifndef TICK_SCREEN_ONLY
         case IDC_PROG: programs_dialog(hinst); update_status(); return 0;   /* from Settings */
-        case IDC_FSER: case IDC_FUSB: case IDC_FNET: {
+        case IDC_FSER: case IDC_FUSB: case IDC_FNET: case IDC_FCARD: {
             int on = SendMessageA((HWND)l, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (session_active()) return 0;
             if (LOWORD(w) == IDC_FSER) { g_cfg.find_serial = on; put_int("find_serial", (u32)on); }
             else if (LOWORD(w) == IDC_FUSB) { g_cfg.find_usb = on; put_int("find_usb", (u32)on); }
+            else if (LOWORD(w) == IDC_FCARD) { g_cfg.find_card = on; put_int("find_card", (u32)on); }
             else { g_cfg.find_net = on; put_int("find_net", (u32)on); }
             cfg_sync_kinds();
             update_status();

@@ -224,6 +224,14 @@ Tick session details (Tick 0.2; `recorder` is `"Tick 0.2.0"`, or `"TickEyes 0.4.
   `transfer: "control"`, `setup` (8 bytes hex), `request_type`, `request`, `value`, `index`, `length` and the data
   stage in `hex`; `ok: false` when the call failed (then `hex` of an IN transfer is empty); other device ioctls as
   `call` events (`DeviceIoControl` / `ioctl`, `code`, `in`, `out`).
+- Interface cards (Tick 0.8, *Interface card* box; same `api-usb` sources and events, no new kinds): a device of a
+  vendor driver that the program had open before Tick attached is named by its kernel name, `path`/`device`
+  `\Device\Name` (id `dev-name`, the same id as a later `\\.\Name` open of it), with a `status` line "... was
+  opened by the program before Tick attached". A `DeviceIoControl` whose output arrives later (overlapped, as
+  cards often deliver data) gives two `call` events: one when it is made (`in`, empty `out`) and one when its output
+  is in (empty `in`, `out`). At most 32 kB of `in` and of `out` per control request and 256 kB per `read`/`write`
+  are kept; the first longer one on a device gets a `status` line saying so. `status` lines also note a program
+  mapping `\Device\PhysicalMemory` (address and size), whose data no event can show.
 - Tick for Linux (0.3) writes the same format. `os` is like `"Linux 6.12.1 x86_64"`. Its `api-serial` sources are
   named after the device (`/dev/ttyUSB0` -> id `ttyusb0`, `/dev/pts/3` -> `pts3`, a path outside /dev -> its file name)
   and carry `device` (the path). `data` calls are `read`, `write`, `readv`, `writev`. `config` events come from
