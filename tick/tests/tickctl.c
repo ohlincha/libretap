@@ -1,5 +1,5 @@
 /* tickctl.exe - test helper: drives a running Tick like an operator would.
- *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net,card
+ *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net,card|findout
  * "close" also answers Tick's "Stop recording and close Tick?" with Yes.
  * No C runtime (like Tick), so it runs on Windows 95/98/2000/XP SP1 as well; a test tool, not shipped. */
 #include <windows.h>
@@ -136,6 +136,16 @@ static int ctl_main(int argc, char **argv)
             }
             printf("  %s %s\n", names[i], want ? "on" : "off");
         }
+    } else if (!strcmp(argv[1], "findout")) {   /* press Find out (Tick 0.8.1), wait for its report window */
+        int i;
+        HWND b = GetDlgItem(w, 114), r = 0;
+        char t[600];
+        if (!b) { printf("no Find out button\n"); return 1; }
+        PostMessageA(w, WM_COMMAND, MAKEWPARAM(114, BN_CLICKED), (LPARAM)b);
+        for (i = 0; i < 1200 && !(r = FindWindowA("TickSurvey", NULL)); i++) Sleep(100);
+        if (!r) { printf("no Find out report window\n"); return 1; }
+        GetWindowTextA(r, t, sizeof t);
+        printf("report window: %s\n", t);
     } else if (!strcmp(argv[1], "sync")) {
         SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_SYNC, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_SYNC));
     } else if (!strcmp(argv[1], "close")) {

@@ -1,6 +1,9 @@
 /* fakedevices.exe - test "vendor program" for Tick's network and USB listener.
  *   fakedevices net PORT   TCP to 127.0.0.1:PORT: send/recv, WSASend + overlapped WSARecv;
  *                          UDP to 127.0.0.1:PORT+1: sendto/recvfrom
+ *   fakedevices hold PORT SECONDS [HOST]   for "Find out" (survey.c): keeps one TCP connection to HOST:PORT
+ *                          (default 127.0.0.1; in a VirtualBox VM 10.0.2.2 is the host),
+ *                          asking every 500 ms, and holds a named pipe \\.\pipe\TickTestInstrument
  *   fakedevices usb        device handle \\.\NUL: WriteFile, ReadFile, DeviceIoControl;
  *                          hid.dll HidD_SetFeature/GetFeature and winusb.dll WinUsb_* through
  *                          GetProcAddress (they fail without a real device; Tick records the calls)
@@ -75,6 +78,36 @@ static int net(int port)
     return ok == 5 ? 0 : 1;
 }
 
+static int hold(int port, int secs, const char *host)
+{
+    WSADATA w;
+    SOCKET s;
+    struct sockaddr_in a;
+    char buf[256];
+    int ok = 0, n;
+    DWORD t0 = GetTickCount();
+    HANDLE pipe = CreateNamedPipeA("\\\\.\\pipe\\TickTestInstrument", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 512, 512, 0, 0);
+    WSAStartup(MAKEWORD(2, 2), &w);
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((u_short)port);
+    a.sin_addr.s_addr = host ? inet_addr(host) : htonl(0x7f000001);
+    if (connect(s, (struct sockaddr *)&a, sizeof a)) { logline("hold: connect failed"); return 1; }
+    while (GetTickCount() - t0 < (DWORD)secs * 1000) {
+        strcpy(buf, "*IDN?\r");
+        send(s, buf, (int)strlen(buf), 0);
+        n = recv(s, buf, sizeof buf - 1, 0);
+        if (n > 0) ok++;
+        Sleep(500);
+    }
+    closesocket(s);
+    if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
+    sprintf(buf, "hold: %d answers, pipe %s", ok, pipe != INVALID_HANDLE_VALUE ? "held" : "not created");
+    logline(buf);
+    return 0;
+}
+
 typedef BOOLEAN (WINAPI *HIDF)(HANDLE, PVOID, ULONG);
 typedef BOOL (WINAPI *WUINIT)(HANDLE, PVOID *);
 
@@ -111,6 +144,7 @@ int main(int argc, char **argv)
 {
     if (argc > 2 && !strcmp(argv[1], "net")) return net(atoi(argv[2]));
     if (argc > 1 && !strcmp(argv[1], "usb")) return usb();
+    if (argc > 3 && !strcmp(argv[1], "hold")) return hold(atoi(argv[2]), atoi(argv[3]), argc > 4 ? argv[4] : 0);
     printf("usage: fakedevices net PORT | usb\n");
     return 2;
 }

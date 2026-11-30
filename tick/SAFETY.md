@@ -2,7 +2,7 @@
 
 Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
 Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
-you do then. It describes Tick 0.8.0.
+you do then. It describes Tick 0.8.1.
 
 ## Automatic attaching (Tick 0.7.0 and later; tested on real Windows XP and 10 in virtual machines and on three instrument PCs)
 
@@ -136,6 +136,18 @@ antivirus product.
 slower anyway, open *Settings...* and take a screenshot every 1000 or 2000 ms instead of 500; or press Stop. The
 listener adds only a memory copy to each serial call (not measured on an old PC). *Not tested* on a really old PC (Pentium II class).
 
+## Find out (new in Tick 0.8.1)
+
+**Find out...** only looks; it is as safe as the finder's search and safer than listening. For about 20 s it reads
+Windows' lists of open handles, network connections, loaded modules and drivers, and Plug and Play devices, and
+writes one text file, `TickSessions\<date-time-PC>-survey.txt` (on 64-bit Windows also `TickSessions\tick\
+TickHelper64.exe`, which does the looking). It loads nothing into any program, hooks nothing, opens no port or
+device, sends nothing to the instrument or the network, and decrypts nothing (for an encrypted connection it only
+says that it is encrypted). Asking a program's handle for its name can hang inside Windows when that program waits
+on a pipe or port; Find out runs in a process of its own and leaves such a handle out after a second, so neither
+the vendor program nor Tick waits. *Tested:* Wine, real Windows XP SP1 and 10 in virtual machines with test
+programs (see the README). Not tested next to a real instrument.
+
 ## Interface cards (new in Tick 0.8.0)
 
 With **Interface card** ticked, Tick looks for a program that has a device of the instrument's own driver open
@@ -211,6 +223,7 @@ program went on). Not tested on a real old Linux instrument PC.
 | Automatic finding and attaching (Tick 0.7.0) | yes: real Windows XP SP1 32-bit and Windows 10 22H2 64-bit (VirtualBox, COM1 to a test instrument); Wine |
 | Real vendor program, real instrument (Tick 0.7.0, serial) | yes: Windows 2000 SP4 (DOS program via NTVDM, recorded cleanly), Windows 7 64-bit (instrument server found and recorded), Windows XP SP3 (no serial port in use: nothing attached, correct) |
 | Interface card finding and recording (Tick 0.8.0) | Wine (test device); real Windows in VirtualBox: see the README; **no real card** |
+| Find out: read-only survey, recommendation (Tick 0.8.1) | Wine; real Windows XP SP1 and 10 in VirtualBox with test programs; no real instrument PC |
 | Windows 95/98 | no |
 | Slow PC (Pentium II) | no |
 

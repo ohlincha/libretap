@@ -15,13 +15,17 @@ software and records what happens there into a session folder that LibreTap open
   VENDOR.EXE on device \Device\Name");
 - **marks** (with a note) and **sync** presses, and the title of the active window.
 
+Not sure how the instrument is connected? Press **Find out...** first: Tick looks (only looks) at what every
+program holds for 20 s and says which box to tick, e.g. "VENDOR.EXE holds \Device\XYZ (driver xyz.sys, vendor):
+tick Interface card and press Record" (see *Find out* below).
+
 ![Tick recording (under Wine)](docs/tick-window.png)
 
-It is one small file, `Tick.exe` (about 115 kB), for Windows 2000, XP, Vista, 7, 8, 10 and 11 (32 and 64 bit, and
+It is one small file, `Tick.exe` (about 350 kB), for Windows 2000, XP, Vista, 7, 8, 10 and 11 (32 and 64 bit, and
 for 32- and 64-bit vendor programs); Windows 95/98/ME and NT 4 are best effort. Nothing to install. Read
 [SAFETY.md](SAFETY.md) before using it next to an instrument.
 
-**Which file?** For the screen, use `TickEyes.exe` (about 50 kB, "eyes only"): Tick without the listener (no
+**Which file?** For the screen, use `TickEyes.exe` (about 70 kB, "eyes only"): Tick without the listener (no
 Serial/USB/Network/Interface card boxes, no DLL at all), so it cannot disturb the vendor program. Capture serial
 traffic with a serial tap on the laptop where you can. Use `Tick.exe` when the traffic must be recorded on the PC
 itself (no tap fits, an interface card, a DOS program) and when a disturbed measurement would not matter: Tick
@@ -45,7 +49,8 @@ release, not from an old stick.
    (more than one is fine; none = screen only). Tick remembers the choice in `Tick.ini`. *Interface card* is for
    instruments wired to a card inside the PC (or another device of the vendor's own driver) instead of a COM
    port: e.g. an FTIR bench on a vendor interface card. Look in Device Manager: if the vendor program uses no COM
-   port and the instrument's cable goes into a card, tick this.
+   port and the instrument's cable goes into a card, tick this. **Not sure?** Press **Find out...** (below): it
+   tells you which box to tick.
 3. Press **Record**. Tick records the screen into `TickSessions\` next to `Tick.exe`; the window shows the
    folder. If it cannot write there (write-protected stick, read-only folder), it says so and asks you to choose a
    folder; it never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the
@@ -63,6 +68,42 @@ release, not from an old stick.
 4. Work as usual. Press **Mark** (or type a note and press Enter) at moments that matter: "integration time
    changed to 1 s". Press **Sync** when the laptop's LibreTap does too, or film Tick's clock with LibreTap's camera.
 5. Press **Stop**, close Tick, take the stick to the laptop and add the session folder in LibreTap.
+
+## Find out: how does the vendor program talk to the instrument?
+
+Tick has two ways in: (1) you know how the instrument is connected: tick Serial, USB, Network or Interface card
+and press Record; (2) you do not: press **Find out...** and Tick tells you.
+
+1. Start the vendor program as usual and let it connect to the instrument. Then press **Find out...** in Tick's
+   window (not while recording). For about 20 seconds Tick looks at every program in your session (not Windows'
+   own programs or services) and notes what it holds: serial ports; devices of drivers (with the driver's file and
+   maker, e.g. `\Device\VBoxGuest - driver VBoxGuest.sys, Oracle Corporation`); USB devices; network
+   connections and open ports (TCP/UDP, with the program that holds them); named pipes; and the modules it has
+   loaded that hint at I/O (Winsock, WinINet, OpenSSL, HID, WinUSB, libusb, FTDI D2XX, VISA/GPIB, NI-DAQ, direct
+   port I/O libraries; name and version only) plus its own DLLs. It also lists the kernel drivers that are not
+   Microsoft's (an interface card's driver is among them). Use the vendor program meanwhile (connect, start a
+   short measurement): Tick looks every 2 s and at the network every 0.2 s, so short connections are seen too.
+2. A window then shows the report, and it is saved as `TickSessions\<date-time-PC>-survey.txt` next to Tick.exe.
+   It starts with a plain recommendation, the best first:
+   - "UVWINLAB.EXE holds COM1: tick Serial and press Record."
+   - "VENDOR.EXE holds \Device\XYZ (driver xyz.sys, vendor): tick Interface card and press Record."
+   - "VENDOR.EXE holds the USB device ... : tick USB, then Settings... > Start a program... and choose VENDOR.EXE."
+   - "VENDOR.EXE talks TCP to 10.10.0.1:8443: use the mirroring switch / Network ..." (if the connection is
+     probably encrypted, TLS, it says so: a mirror then shows who talks when and how much, not what is said).
+   - "CLIENT.EXE talks to SERVER.EXE on this PC (TCP port 5000): the instrument link is probably in SERVER.EXE."
+   - "VENDOR.EXE loads a direct port I/O library: ... no call Tick can record."
+   - nothing found: start the program, connect, and press Find out again while it works.
+   The main window shows the first line too. Then tick that box and press Record.
+
+**Find out only looks.** It reads Windows' lists of open handles (as the finder does: a duplicate without
+access rights, asked for its device type and name), of network connections (with their program: Windows XP and
+later), of loaded modules and drivers, and of Plug and Play devices. It loads nothing into any program, hooks
+nothing, opens no port or device, sends nothing anywhere and decrypts nothing. It runs in a process of its own
+(`Tick.exe /survey-worker`, or on 64-bit Windows `TickHelper64.exe survey`, written to `TickSessions\tick\`), so
+a question Windows never answers (a pipe with a read pending) cannot hold up Tick. Run as a normal user it cannot
+look into programs started as administrator; the report names them. Windows 2000 does not say which program holds
+a network connection (the report lists the PC's connections instead); Windows 95/98/ME: Find out is not available.
+For scripts: `Tick.exe /findout`. Not in TickEyes.
 
 The big clock is the PC's own clock (HH:MM:SS.tenths, local time); every recorded time uses exactly that clock,
 so a camera photo of Tick's window ties the PC's time to the laptop's.
@@ -206,6 +247,14 @@ options: --gui  --dir DIR  --interval MS  --full-every N  --no-screen  --no-titl
   card drivers did) is noted with the address and size: data moved through shared memory passes no call and
   cannot be recorded. A DOS vendor program runs inside `NTVDM.EXE` on Windows NT/2000/XP (32-bit), which does its
   port I/O: Tick finds and hooks NTVDM and says so.
+- Find out (`src/survey.c`, `src/surveyui.c`): the finder's handle scan with every device handle noted
+  (`findscan.c`, `FS_ALL`; pipes are asked for their name, sockets only counted), Toolhelp for processes and
+  modules, `GetExtendedTcpTable`/`GetExtendedUdpTable` (XP SP2 and later, IPv4 and IPv6) or
+  `AllocateAndGetTcpExTableFromStack`/`AllocateAndGetUdpExTableFromStack` (XP before SP2) for connections with
+  their program, `GetTcpTable` on Windows 2000 (no program), `EnumDeviceDrivers` + version information for the
+  drivers, SetupAPI (`SPDRP_PHYSICAL_DEVICE_OBJECT_NAME`, service, description, maker, hardware ID) and the
+  `Services` registry key (`ImagePath`) to name the driver behind a `\Device\` name. Every function newer than
+  Windows 95 is looked up with `GetProcAddress`.
 - Events are appended to `events.jsonl` line by line and flushed at least once a second (marks, syncs and errors
   at once).
 
@@ -225,6 +274,7 @@ WINE=/path/to/wine tests/wine-safety.sh win2k /tmp/tickwine   # worst cases (kil
 WINE=/path/to/wine tests/wine-test64.sh win7 /tmp/tickwine    # 64-bit program, TickEyes, program-only capture
 WINE=/path/to/wine tests/wine-test-netusb.sh win7 /tmp/tickwine  # network + device listener, 32 and 64 bit
 WINE=/path/to/wine tests/wine-test-programs.sh win7 /tmp/tickwine  # Settings > Start a program: list, shortcut, restart, Pick window
+WINE=/path/to/wine tests/wine-test-survey.sh win7 /tmp/tickwine    # Find out: serial, card, TCP, pipe, short connections
 tests/linux-test-programs.sh /tmp/ticklinux                     # the same for Linux (window and terminal)
 make test-usb     # USB decoding without hardware (native)
 ```
@@ -234,6 +284,21 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+Tick 0.8.1 (2026-11-30), *Find out*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-survey.sh`) through
+TickHelper64.exe and through the 32-bit worker: a program on COM1, one on a device (Wine's null device as a test
+card), a 64-bit program with a TCP connection and a named pipe, and a 32-bit one connecting for one second every
+few seconds were all in the report (the short connections seen in 1 to 2 of 11 looks), the recommendation named the
+serial port, and nothing but the report and TickHelper64.exe was written. Real Windows XP SP1 32-bit (VirtualBox):
+`fakevendor.exe holds COM1` recommended, the Guest Additions' device found as `\Device\VBoxGuest - driver
+VBoxGuest.sys, Oracle Corporation`, a TCP connection to the host with its program (the XP-before-SP2 table), the
+named pipe, `WS2_32.dll`, and the Oracle, AMD and other non-Microsoft drivers listed. Real Windows 10 22H2 64-bit
+(VirtualBox, through TickHelper64.exe): 64-bit programs on COM1, on a device (null device as a test card, driver
+`Null.sys` named) and with a TCP connection and a pipe, all found; a background Skype connection was reported too.
+**Not tested:** a real instrument PC or vendor program, a real interface card, a real USB device (the USB line and
+SetupAPI's naming of USB devices), Windows 2000 (connections without their program), IPv6 connections, an
+OpenSSL-using program, a program run as administrator next to a normal-user Tick, Windows 95/98 (where it only
+says it is not available).
 
 **First runs on real instrument PCs, Tick 0.7.0 (2026-11-30).**
 - Windows 2000 SP4, Shimadzu UV-2101PC, a 16-bit DOS vendor program: Tick found `NTVDM.EXE` on COM1 by itself

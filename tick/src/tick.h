@@ -33,6 +33,7 @@ const char *listener_status(void);      /* short text for the window */
 DWORD listener_pid(void);               /* process listened to, 0 if none */
 const char *listener_program(void);     /* its exe name */
 int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
+int listener_extract_to(int id, const char *name, const char *dir, char *path);   /* -> dir\name (dir ends with \) */
 void listener_port_hint(const char *port);  /* finder.c, before attach_process: "COM1" or "" */
 /* finder.c, before attach_process: the program's open handle to an interface card's device and its
  * name ("\Device\Name"); the hook records that handle's calls (0, "": none) */
@@ -53,6 +54,15 @@ void tick_pick_window(int for_program); /* 1: then offer to listen to it; 0: scr
 
 #define WM_TICK_LISTENER (WM_APP + 1)   /* listener state changed */
 #define WM_TICK_ERROR    (WM_APP + 2)   /* lParam: static error text */
+#define WM_TICK_SURVEY   (WM_APP + 3)   /* Find out: wParam 0 progress, 1 finished */
+
+/* ---- Find out (surveyui.c; the survey itself: survey.c) ---- */
+int findout_start(const char *root);    /* root: the TickSessions folder, with a trailing backslash */
+int findout_running(void);
+const char *findout_status(void);       /* the window's third status field while it runs, "" when idle */
+const char *findout_summary(void);      /* the last survey's recommendation, "" if none */
+void findout_finished(HINSTANCE hi);    /* WM_TICK_SURVEY wParam 1: show the report */
+u32 findout_worker(void);               /* Tick.exe /survey-worker TICKPID SECONDS */
 
 
 #endif

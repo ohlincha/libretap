@@ -21,6 +21,7 @@ int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
 { (void)pid; (void)name; copy_str(err, "TickEyes records the screen only.", errcap); return 0; }
 int listener_running(void) { return 0; }
 int listener_extract(int id, const char *name, char *path) { (void)id; (void)name; path[0] = 0; return 0; }
+int listener_extract_to(int id, const char *name, const char *dir, char *path) { (void)id; (void)name; (void)dir; path[0] = 0; return 0; }
 void listener_port_hint(const char *port) { (void)port; }
 void listener_device_hint(u32 handle, const char *name) { (void)handle; (void)name; }
 DWORD listener_pid(void) { return 0; }
@@ -425,7 +426,7 @@ void listener_detach_all(void)
 
 /* write one of Tick's embedded files (TickHook.dll, TickHook64.dll,
  * TickHelper64.exe) into <session>\tick\ */
-static int extract_res(int id, const char *name, char *path)
+static int extract_res_to(int id, const char *name, const char *dir, char *path)
 {
     HRSRC r = FindResourceA(0, MAKEINTRESOURCEA(id), (LPCSTR)RT_RCDATA);
     HGLOBAL g = r ? LoadResource(0, r) : 0;
@@ -433,10 +434,8 @@ static int extract_res(int id, const char *name, char *path)
     DWORD n = r ? SizeofResource(0, r) : 0;
     HANDLE h;
     DWORD w;
-    if (!p || !n) return 0;
-    session_mkdir("tick");
-    copy_str(path, session_dir(), MAX_PATH);
-    lstrcatA(path, "tick\\");
+    if (!p || !n || lstrlenA(dir) + lstrlenA(name) + 2 >= MAX_PATH) return 0;
+    copy_str(path, dir, MAX_PATH);
     lstrcatA(path, name);
     /* already there, the same bytes: leave it (rewriting it makes a virus scanner check it again, and
      * Windows refuses to start it meanwhile: seen on Windows 11, "access denied") */
@@ -464,7 +463,20 @@ static int extract_res(int id, const char *name, char *path)
     return 1;
 }
 
+static int extract_res(int id, const char *name, char *path)
+{
+    char dir[MAX_PATH];
+    session_mkdir("tick");
+    copy_str(dir, session_dir(), MAX_PATH);
+    if (lstrlenA(dir) + 6 >= MAX_PATH) return 0;
+    lstrcatA(dir, "tick\\");
+    return extract_res_to(id, name, dir, path);
+}
+
 static int extract_dll(char *path) { return extract_res(IDR_HOOKDLL, "TickHook.dll", path); }
+
+/* surveyui.c: TickHelper64.exe into a folder of its own (dir ends with a backslash) */
+int listener_extract_to(int id, const char *name, const char *dir, char *path) { return extract_res_to(id, name, dir, path); }
 
 /* for finder.c: TickHelper64.exe into <session>\tick\ */
 int listener_extract(int id, const char *name, char *path) { return extract_res(id, name, path); }

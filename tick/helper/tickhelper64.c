@@ -18,11 +18,14 @@
  *         denied PID            a process in this session it could not look into
  *         done HANDLES FILES QUERIED MICROSECONDS STUCK      (or "fail")
  *       Ends when stdin closes (Tick stopped looking, or Tick ended) or Tick's process ends.
+ *   TickHelper64.exe survey TICKPID SECONDS    "Find out" (survey.c): a read-only look at what every program
+ *       holds; "progress" lines, then "report" and the report text on stdout; then it exits.
  * No C runtime, like Tick. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include "../src/rt.h"
 #include "../src/findscan.h"
+#include "../src/survey.h"
 
 static const char *arg(const char *p, char *out, u32 cap)
 {
@@ -157,6 +160,7 @@ static u32 run(void)
 
     p = arg(p, cmd, sizeof cmd);
     if (!lstrcmpA(cmd, "find")) { arg(p, a, sizeof a); return find_mode(num(a)); }
+    if (!lstrcmpA(cmd, "survey")) { p = arg(p, a, sizeof a); arg(p, b, sizeof b); return survey_worker_main(num(a), num(b)); }
     inject = !lstrcmpA(cmd, "inject");
     if (!inject && lstrcmpA(cmd, "attach")) return 2;
     p = arg(p, a, sizeof a);

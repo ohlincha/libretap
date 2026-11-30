@@ -24,6 +24,7 @@
 
 #define FS_SERIAL 1
 #define FS_DEVICE 2     /* "Interface card": a device of a vendor driver (not Windows' own, not serial) */
+#define FS_ALL    4     /* "Find out" (survey.c): also note every other device handle (pipes, sockets, devices) */
 
 typedef struct {
     u32 pid;
@@ -49,5 +50,20 @@ void fs_kinds(u32 kinds);           /* FS_SERIAL | FS_DEVICE: what fs_scan looks
 /* hits: one per process (its first serial port); returns their number, -1 if the scan failed */
 int fs_scan(fs_hit *hits, int max, fs_stats *st);
 void fs_done(void);
+
+/* "Find out" (survey.c), after fs_scan with FS_ALL among the kinds: every handle the last scan noted.
+ * kind: FS_SERIAL (name = "COM1" or ""), FS_DEVICE (an "Interface card" device by the finder's own
+ * rules, name = "\Device\Name"), 0 = any other device handle (name = its object name; "" for network
+ * handles, device type 0x12, which are never asked for their name).  Returns the number written. */
+typedef struct {
+    u32 pid;
+    u32 handle;
+    u16 kind;
+    u16 dtype;          /* FILE_DEVICE_* type */
+    char name[80];
+} fs_any;
+int fs_list(fs_any *out, int max);
+int fs_skipped(u32 pid);            /* 1: Tick, the helper, Windows' own processes, services, other sessions */
+int fs_denied(u32 pid);             /* 1: its process could not be opened (elevated?) */
 
 #endif

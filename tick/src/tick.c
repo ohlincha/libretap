@@ -27,6 +27,7 @@
 #define IDC_FUSB   111
 #define IDC_FNET   112
 #define IDC_FCARD  113
+#define IDC_FINDOUT 114         /* "Find out": which port does the vendor program use? (survey.c) */
 
 tick_cfg g_cfg;
 HWND g_hwnd;
@@ -35,7 +36,7 @@ int g_win9x;
 DWORD g_winver;
 
 static HINSTANCE hinst;
-static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3, h_fser, h_fusb, h_fnet, h_fcard;
+static HWND h_start, h_mark, h_sync, h_note, h_stat1, h_stat2, h_stat3, h_fser, h_fusb, h_fnet, h_fcard, h_findout;
 static HFONT f_clock, f_small, f_button, f_text;
 static int S100 = 100;                  /* DPI scale in percent */
 static char clock_text[32], last_msg[160];
@@ -144,7 +145,8 @@ static void status_line3(sbuf *b, int rec)
     sb_str(b, "TickEyes records the screen only.");
 #else
     const char *fs = finder_status(), *ls = listener_status(), *p;
-    if (listener_running() && fs[0]) {         /* "Listening to X (process n) on COM1" + the byte counts */
+    if (findout_running()) sb_str(b, findout_status());
+    else if (listener_running() && fs[0]) {         /* "Listening to X (process n) on COM1" + the byte counts */
         sb_str(b, fs);
         for (p = ls; *p && !(p[0] == '\r' && p[1] == '\n' && p[2] == 'L'); p++) ;
         if (*p) sb_str(b, p);
@@ -156,6 +158,7 @@ static void status_line3(sbuf *b, int rec)
     } else if (rec && listener_program()[0]) sb_str(b, listener_status());
     else if (rec) sb_str(b, "Recording the screen only (Serial, USB, Network, Interface card not ticked).");
     else if (listener_program()[0]) sb_str(b, listener_status());
+    else if (findout_summary()[0]) sb_str(b, findout_summary());
     else if (g_win9x && (g_cfg.find_serial || g_cfg.find_usb || g_cfg.find_card))
         sb_str(b, "Windows 95/98: Tick cannot find the program itself. Start it from Settings, "
                   "\"Start a program\".");
@@ -210,6 +213,11 @@ static void update_buttons(void)
 {
     int rec = session_active();
     SetWindowTextA(h_start, rec ? "Stop" : "Record");
+    EnableWindow(h_start, rec || !findout_running());
+    if (h_findout) {
+        EnableWindow(h_findout, !rec && !findout_running());
+        SetWindowTextA(h_findout, findout_running() ? "Finding out..." : "Find out...");
+    }
     EnableWindow(h_mark, rec);
     EnableWindow(h_sync, rec);
     if (h_fser) { EnableWindow(h_fser, !rec); EnableWindow(h_fusb, !rec); EnableWindow(h_fnet, !rec); EnableWindow(h_fcard, !rec); }
@@ -273,6 +281,27 @@ int tick_start_recording(void)
 }
 
 #ifndef TICK_SCREEN_ONLY
+/* "Find out": which ports, devices and connections the programs hold (read-only), into the sessions folder */
+static void find_out(void)
+{
+    char root[MAX_PATH];
+    if (session_active() || findout_running()) return;
+    copy_str(root, g_cfg.dir[0] ? g_cfg.dir : g_exe_dir, sizeof root);
+    if (!g_cfg.dir[0]) lstrcatA(root, "TickSessions");
+    if (!p_mkdir(root)) {
+        if (g_cfg.dir[0] || !ask_folder(g_cfg.dir)) { g_cfg.dir[0] = 0; return; }
+        copy_str(root, g_cfg.dir, sizeof root);
+        if (!p_mkdir(root)) {
+            MessageBoxA(g_hwnd, "Tick cannot write to that folder either.", "Tick", MB_OK | MB_ICONERROR);
+            g_cfg.dir[0] = 0;
+            return;
+        }
+    }
+    if (lstrlenA(root) + 2 < MAX_PATH && root[lstrlenA(root) - 1] != '\\') lstrcatA(root, "\\");
+    if (!findout_start(root)) show_msg("Find out could not start.");
+    update_buttons();
+}
+
 static int find_kinds(void)
 {
     return (g_cfg.find_serial ? FIND_SERIAL : 0) | (g_cfg.find_usb ? FIND_USB : 0) | (g_cfg.find_net ? FIND_NET : 0) |
@@ -427,6 +456,9 @@ static void create_controls(void)
     h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
     h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);   /* 4 lines */
     mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k, 100, 26, IDC_ADV, f_text);
+#ifndef TICK_SCREEN_ONLY
+    h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 290 + k, 120, 26, IDC_FINDOUT, f_text);
+#endif
     SendMessageA(h_note, EM_LIMITTEXT, 250, 0);
     note_proc = (WNDPROC)SetWindowLongA(h_note, GWL_WNDPROC, (LONG)(UINT_PTR)note_wndproc);
 }
@@ -727,6 +759,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         case IDC_SYNC: do_sync(); SetFocus(h_note); return 0;
 #ifndef TICK_SCREEN_ONLY
         case IDC_PROG: programs_dialog(hinst); update_status(); return 0;   /* from Settings */
+        case IDC_FINDOUT: find_out(); return 0;
         case IDC_FSER: case IDC_FUSB: case IDC_FNET: case IDC_FCARD: {
             int on = SendMessageA((HWND)l, BM_GETCHECK, 0, 0) == BST_CHECKED;
             if (session_active()) return 0;
@@ -749,6 +782,12 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     case WM_DROPFILES:
         programs_drop((HANDLE)w);
         update_status();
+        return 0;
+#endif
+#ifndef TICK_SCREEN_ONLY
+    case WM_TICK_SURVEY:
+        if (w) { update_buttons(); findout_finished(hinst); }
+        else update_status();
         return 0;
 #endif
     case WM_TICK_ERROR:
@@ -799,6 +838,7 @@ static void handle_cmdline(void)
         p = skip_arg(p, a, sizeof a);
         if (!lstrcmpiA(a, "/start") || !lstrcmpiA(a, "-start")) start_recording(1);
 #ifndef TICK_SCREEN_ONLY
+        else if (!lstrcmpiA(a, "/findout") || !lstrcmpiA(a, "-findout")) find_out();
         else if (!lstrcmpiA(a, "/run") || !lstrcmpiA(a, "-run")) {
             p = skip_arg(p, a, sizeof a);
             if (a[0] && tick_start_recording() && !launch_program(a, p, 0, err, sizeof err))
@@ -917,6 +957,13 @@ void __stdcall TickMain(void)
     SetUnhandledExceptionFilter(crash_filter);
     g_winver = GetVersion();
     g_win9x = (g_winver & 0x80000000u) != 0;
+#ifndef TICK_SCREEN_ONLY
+    {   /* Tick.exe /survey-worker TICKPID SECONDS: Find out's own process (surveyui.c), no window */
+        char a[32];
+        skip_arg(skip_arg(GetCommandLineA(), 0, 0), a, sizeof a);
+        if (!lstrcmpiA(a, "/survey-worker")) ExitProcess(findout_worker());
+    }
+#endif
     /* no "insert a disk" boxes if the USB stick is pulled */
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
     {   /* real pixels on scaled Windows 8-11 screens */

@@ -69,7 +69,8 @@ static DWORD sc_loaded;
 #define V_DENIED  3             /* could not open its process */
 #define V_RETRY   4             /* not asked this time (too many stuck workers): ask next scan */
 #define V_DEVICE  5             /* a vendor driver's device (port = its \Device\ name) */
-typedef struct { UINT_PTR obj; u32 pid, h; u8 used, v; u16 dtype; char port[48]; } centry;
+#define V_OTHER   6             /* FS_ALL: any other device handle (port = its object name, if asked) */
+typedef struct { UINT_PTR obj; u32 pid, h; u8 used, v; u16 dtype; char port[80]; } centry;
 static centry *tab[2];
 static u32 tabcap[2], cur_tab;
 
@@ -201,7 +202,7 @@ static int find_file_type(void)
 
 /* ---------------- the worker: duplicate, ask, close ---------------- */
 
-typedef struct { u32 pid; UINT_PTR h; UINT_PTR obj; u8 v; u16 dtype; char port[48]; } fs_item;
+typedef struct { u32 pid; UINT_PTR h; UINT_PTR obj; u8 v; u16 dtype; char port[80]; } fs_item;
 
 #define J_RUNNING   0
 #define J_DONE      1
@@ -297,6 +298,17 @@ static void ask(HANDLE proc, fs_item *it)
                     else if (cand && (devname_windows(n) || devname_usb(n) || (di.type == DEV_UNKNOWN && !*n))) cand = 0;
                     if (cand) { it->v = V_DEVICE; cpy(it->port, name, sizeof it->port); }
                 }
+            }
+        }
+        /* "Find out": every other device handle, but not files on disks or network shares; network
+         * handles (sockets) are counted without asking their name (a blocking receive would hold it) */
+        if (it->v == V_NONE && (kinds & FS_ALL)) {
+            u32 t = di.type;
+            if (t == 0x12) it->v = V_OTHER;
+            else if (t != 0x02 && t != 0x03 && t != 0x07 && t != 0x08 && t != 0x09 && t != 0x14 && t != 0x0C &&
+                     t != 0x50 /* console */) {
+                if (named < 0) named = object_name(d, name, sizeof name) && name[0];
+                if (named) { it->v = V_OTHER; cpy(it->port, name, sizeof it->port); }
             }
         }
     }
@@ -727,6 +739,27 @@ int fs_scan(fs_hit *hits, int max, fs_stats *st)
     st->us = now_us() - t0;
     return nh;
 }
+
+int fs_list(fs_any *out, int max)
+{
+    u32 i;
+    int n = 0;
+    if (!tab[cur_tab]) return 0;
+    for (i = 0; i < tabcap[cur_tab] && n < max; i++) {
+        centry *e = &tab[cur_tab][i];
+        if (!e->used || (e->v != V_SERIAL && e->v != V_DEVICE && e->v != V_OTHER)) continue;
+        out[n].pid = e->pid;
+        out[n].handle = e->h;
+        out[n].kind = (u16)(e->v == V_SERIAL ? FS_SERIAL : e->v == V_DEVICE ? FS_DEVICE : 0);
+        out[n].dtype = e->dtype;
+        cpy(out[n].name, e->port, sizeof out[n].name);
+        n++;
+    }
+    return n;
+}
+
+int fs_skipped(u32 pid) { return excluded(pid); }
+int fs_denied(u32 pid) { return is_denied(pid); }
 
 void fs_done(void)
 {
