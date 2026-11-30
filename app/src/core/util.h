@@ -39,7 +39,12 @@ struct ByteLook {
     int common = -1;               // the most common byte value
     char parity = 0;               // 'O' or 'E': 7 data bits + parity seen through 8N1 (same frame length)
     double text7 = 0;              // text score of the 7 data bits
+    double edgy = 0;               // bytes that are a single run of 0s then 1s (0x00,0x80,0xC0,...,0xFF and their
+                                   // mirrors): what a real line looks like when it is sampled far too fast
     bool noise() const;            // a floating input or pickup, not traffic
+    // A real signal read at a rate much higher than its own: a couple of run-shaped byte values, nothing else.
+    // Not a wiring fault - the lead is on a live line and the rate is wrong, which is the opposite advice.
+    bool oversampled() const;
     double score() const;          // how much it looks like traffic, 0..1
     QString format() const;        // "8N1", "7O1" or "7E1"
     QString describe() const;      // "725509 bytes, all 0xFF"

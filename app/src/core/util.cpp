@@ -101,7 +101,15 @@ ByteLook lookAt(const QByteArray& b) {
         high += (x & 0x80) != 0;
         odd += std::bitset<8>(x).count() & 1;
     }
+    static const auto runShaped = [](unsigned x) {
+        // one transition at most when the byte is read LSB first: 0x00 0x80 0xC0 ... 0xFF and 0x01 0x03 ... 0x7F
+        const unsigned y = x ^ (x >> 1);
+        return std::bitset<8>(y & 0x7F).count() <= 1;
+    };
+    qint64 edgy = 0;
+    for (char c : b) edgy += runShaped(static_cast<unsigned char>(c));
     const double n = double(b.size());
+    l.edgy = edgy / n;
     l.text = text / n;
     l.glitch = glitch / n;
     l.text7 = text7 / n;
@@ -119,7 +127,16 @@ ByteLook lookAt(const QByteArray& b) {
     return l;
 }
 
-bool ByteLook::noise() const { return bytes >= 8 && ((glitch >= 0.85 && distinct <= 12) || glitch >= 0.97); }
+bool ByteLook::oversampled() const {
+    // Two to four run-shaped values and nothing else: a UART reading a slower line sees each real bit several
+    // times, so every byte is one run of 0s followed by 1s. Pickup on a floating input is not that tidy.
+    return bytes >= 16 && distinct >= 2 && distinct <= 4 && edgy >= 0.98;
+}
+
+bool ByteLook::noise() const {
+    if (oversampled()) return false;   // a live line at the wrong rate, not a dead one
+    return bytes >= 8 && ((glitch >= 0.85 && distinct <= 12) || glitch >= 0.97);
+}
 
 double ByteLook::score() const { return noise() ? 0 : parity ? text7 : text; }
 
@@ -127,6 +144,9 @@ QString ByteLook::format() const { return parity ? QStringLiteral("7%1%2").arg(Q
 
 QString ByteLook::describe() const {
     if (!bytes) return QStringLiteral("no bytes");
+    if (oversampled())
+        return QStringLiteral("%1 bytes, only %2 run-shaped values (mostly 0x%3): a live line read far too fast")
+            .arg(bytes).arg(distinct).arg(common, 2, 16, QLatin1Char('0'));
     const QString hex = QStringLiteral("0x%1").arg(common, 2, 16, QLatin1Char('0')).toUpper().replace(QStringLiteral("0X"), QStringLiteral("0x"));
     if (distinct == 1) return QStringLiteral("%1 bytes, all %2").arg(bytes).arg(hex);
     if (glitch >= 1) return QStringLiteral("%1 bytes, all 0x00/0xFF-like (mostly %2)").arg(bytes).arg(hex);
