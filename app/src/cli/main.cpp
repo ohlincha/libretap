@@ -871,6 +871,7 @@ int cmdGuess(const QStringList& args) {
                     .arg(r.look.noise() ? QStringLiteral("noise") : r.bytes ? r.look.format() : QStringLiteral("   "), 5)
                     .arg(textView(r.sample)));
         out(g.sentence);
+        if (!g.leadSentence.isEmpty()) out(g.leadSentence);
     }
     return g.baud ? 0 : 1;
 }

@@ -1054,7 +1054,8 @@ void MainWindow::findSpeed() {
         settings().setValue(QStringLiteral("format"), g.format);
     }
     refreshConnections();
-    QMessageBox::information(this, QStringLiteral("Find speed"), g.sentence);
+    QMessageBox::information(this, QStringLiteral("Find speed"),
+                             g.leadSentence.isEmpty() ? g.sentence : g.sentence + "\n\n" + g.leadSentence);
 }
 
 void MainWindow::switchHelp() {

@@ -97,6 +97,12 @@ struct BaudGuess {
     QJsonObject toJson() const;
     struct Row { int baud; qint64 bytes; double text; QByteArray sample; ByteLook look; };
     std::vector<Row> rows;
+    // What each tap line saw on its own at the rate judged. Both lines are listened to together, so one dead or
+    // noisy lead would otherwise hide inside the verdict: this names it (the Shimadzu 30 November case, where one
+    // lead gave only 0x00 and the other only pickup, both from pins that carry no RS-232).
+    struct Lead { QString port; QString name; qint64 bytes = 0; ByteLook look; };
+    std::vector<Lead> leads;
+    QString leadSentence;   // "" when every lead looks the same; otherwise a line per lead, for the operator
 };
 // Listens `seconds` per rate on all the ports together (both tap lines). Runs an event loop; progress gets the
 // rate being tried.

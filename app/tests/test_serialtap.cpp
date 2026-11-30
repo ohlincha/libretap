@@ -176,6 +176,26 @@ private slots:
         QVERIFY(g.sure);                                     // a pty ignores the rate: text at every rate
         QVERIFY(g.baud > 0);
         QVERIFY(!g.sentence.isEmpty());
+        QCOMPARE(g.leads.size(), size_t(1));
+        QVERIFY(g.leadSentence.isEmpty());                   // one lead alone: nothing to compare it with
+    }
+
+    // Two leads, only one of them carrying traffic: the verdict must name the silent one (the Shimadzu case,
+    // where a lead sat on a pin that carries no RS-232 and the combined verdict said nothing about it).
+    void guessNamesTheSilentLead() {
+        Pty a, b;
+        QVERIFY(a.open());
+        QVERIFY(b.open());
+        QTimer talk;
+        connect(&talk, &QTimer::timeout, this, [&] { a.write("MEAS?\r"); });
+        talk.start(20);
+        const BaudGuess g = guessBaud({a.path, b.path}, 0.1);
+        QCOMPARE(g.leads.size(), size_t(2));
+        QCOMPARE(g.leads[0].name, QStringLiteral("line a"));
+        QVERIFY(g.leads[0].bytes > 0);
+        QCOMPARE(g.leads[1].bytes, qint64(0));
+        QVERIFY(g.leadSentence.contains(QStringLiteral("line b")));
+        QVERIFY(g.leadSentence.contains(QStringLiteral("nothing arrived")));
     }
 };
 

@@ -269,9 +269,15 @@ QJsonObject BaudGuess::toJson() const {
         r.append(QJsonObject{{QStringLiteral("baud"), x.baud}, {QStringLiteral("bytes"), double(x.bytes)},
                              {QStringLiteral("text_fraction"), x.text}, {QStringLiteral("noise"), x.look.noise()},
                              {QStringLiteral("format"), x.look.format()}, {QStringLiteral("sample"), textView(x.sample)}});
+    QJsonArray ld;
+    for (const Lead& l : leads)
+        ld.append(QJsonObject{{QStringLiteral("line"), l.name}, {QStringLiteral("port"), l.port},
+                              {QStringLiteral("bytes"), double(l.bytes)}, {QStringLiteral("noise"), l.look.noise()},
+                              {QStringLiteral("format"), l.bytes ? l.look.format() : QString()}});
     return {{QStringLiteral("baud"), baud}, {QStringLiteral("sure"), sure}, {QStringLiteral("noise"), noise},
             {QStringLiteral("format"), format}, {QStringLiteral("confidence"), confidence},
-            {QStringLiteral("sentence"), sentence}, {QStringLiteral("rates"), r}};
+            {QStringLiteral("sentence"), sentence}, {QStringLiteral("rates"), r},
+            {QStringLiteral("leads"), ld}, {QStringLiteral("leads_sentence"), leadSentence}};
 }
 
 void judgeBaud(BaudGuess* g) {
@@ -333,6 +339,47 @@ BaudGuess guessBaudChecked(const QStringList& ports, double seconds, const std::
     return none;
 }
 
+// Fills g.leads from the per-port bytes of the rate that was judged (or, when none was, the loudest rate), and
+// writes a line per lead when they do not agree - one lead carrying only noise or nothing is a wiring or pinout
+// problem on that lead alone, which the combined verdict cannot say.
+static void describeLeads(BaudGuess* g, const QStringList& ports, const std::vector<std::vector<QByteArray>>& perRate) {
+    if (perRate.empty() || g->rows.size() != perRate.size()) return;
+    size_t pick = 0;
+    bool found = false;
+    for (size_t i = 0; i < g->rows.size(); ++i) {
+        if (g->baud && g->rows[i].baud == g->baud) { pick = i, found = true; break; }
+    }
+    if (!found)   // no rate judged: look at where most bytes arrived, which is where the trouble shows
+        for (size_t i = 0; i < g->rows.size(); ++i)
+            if (g->rows[i].bytes > g->rows[pick].bytes) pick = i;
+
+    const std::vector<QByteArray>& each = perRate[pick];
+    QStringList lines;
+    bool anyGood = false, anyBad = false;
+    for (size_t i = 0; i < each.size(); ++i) {
+        BaudGuess::Lead lead;
+        lead.port = i < size_t(ports.size()) ? ports[int(i)] : QString();
+        lead.name = QStringLiteral("line %1").arg(QChar('a' + int(i)));
+        lead.bytes = each[i].size();
+        lead.look = lookAt(each[i]);
+        const bool bad = lead.bytes == 0 || lead.look.noise();
+        bad ? anyBad = true : anyGood = true;
+        if (lead.bytes == 0)
+            lines << QStringLiteral("%1 (%2): nothing arrived - either a quiet line or a pin that carries no RS-232.")
+                         .arg(lead.name, lead.port);
+        else if (lead.look.noise())
+            lines << noiseSentence(lead.name + " (" + lead.port + ")", lead.look);
+        else
+            lines << QStringLiteral("%1 (%2): %3 bytes, %4, looks like traffic.")
+                         .arg(lead.name, lead.port).arg(lead.bytes).arg(lead.look.format());
+        g->leads.push_back(lead);
+    }
+    // Worth saying when any lead is silent or noisy: either the leads disagree (one pin right, one wrong) or
+    // neither carries traffic. When both look like traffic the combined verdict already says it.
+    (void)anyGood;
+    if (lines.size() > 1 && anyBad) g->leadSentence = lines.join(QStringLiteral(" "));
+}
+
 BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
     BaudGuess g;
     std::vector<std::unique_ptr<QSerialPort>> open;
@@ -346,10 +393,12 @@ BaudGuess guessBaud(const QStringList& ports, double seconds, const std::functio
         }
         open.push_back(std::move(sp));
     }
+    std::vector<std::vector<QByteArray>> perRate;   // [rate][port]: kept so each lead can be judged on its own
     for (int b : commonBauds()) {
         if (progress) progress(b);
         f.baud = b;
         QByteArray data;
+        std::vector<QByteArray> each(open.size());
         for (auto& p : open) {
             configure(p.get(), f);
             p->clear(QSerialPort::Input);
@@ -360,12 +409,18 @@ BaudGuess guessBaud(const QStringList& ports, double seconds, const std::functio
             QEventLoop loop;
             QTimer::singleShot(20, &loop, &QEventLoop::quit);
             loop.exec();
-            for (auto& p : open) data += p->readAll();
+            for (size_t i = 0; i < open.size(); ++i) {
+                const QByteArray chunk = open[i]->readAll();
+                data += chunk;
+                each[i] += chunk;
+            }
         }
         const ByteLook look = lookAt(data);
         g.rows.push_back({b, data.size(), look.parity ? look.text7 : look.text, data.left(40), look});
+        perRate.push_back(std::move(each));
     }
     judgeBaud(&g);
+    describeLeads(&g, ports, perRate);
     return g;
 }
 
