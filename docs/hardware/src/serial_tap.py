@@ -220,6 +220,9 @@ def build():
 <figure>{overview()}<figcaption>Figure 1. The finished tap in use. The PC and the instrument keep talking through the pass-through; leads X and Y copy each direction to one USB adapter each.</figcaption></figure>
 <h3>How it works</h3>
 <p>RS-232 uses one wire per direction: DB-9 pin 3 carries what the PC sends, pin 2 what it receives; pin 5 is ground.
+Those two pins are the data pair at any point in the link, whatever is plugged in at either end, so this tap suits any
+RS-232 link: a null-modem cable, a gender changer or a DB-25 instrument end (also data on 2 and 3) change which
+direction a lead hears, not which pins to tap, and LibreTap works out from the content which lead is the PC.
 The tap is a short extension cable (all nine pins straight through) with two extra leads. Lead X connects pin 3 to the
 receive pin (2) of adapter X; lead Y connects pin 2 to the receive pin of adapter Y. Nothing is connected to the
 adapters' transmit pin (3), so the laptop cannot put anything on the line.</p>
@@ -367,7 +370,9 @@ are the wrong way round, press <b>Swap sides</b>.</li>
 <tr><td>Vendor software no longer reaches the instrument</td><td>pass-through: missing pin, bridge, or a handshake pin not through</td><td>Repeat test 5, rows 1–2. All nine pins must pass.</td></tr>
 <tr><td>Plug does not fit the COM port or the cable</td><td>connector gender</td><td>DB-9 gender changer (male–male or female–female).</td></tr>
 <tr><td>No data on one side</td><td>lead wiring, or the PC's port is not the one in use</td><td>Repeat test 5, rows 3–5. Check which COM port the software uses.</td></tr>
-<tr><td>Data, but unreadable</td><td>wrong speed or format</td><td>LibreTap: Find speed. Common: 9600, 19200, 4800; 8N1 or 7E1.</td></tr>
+<tr><td>One side gives nothing but 0x00</td><td>that lead's line is held low, or it is not a data line</td><td>Check its joint (test 5), then measure: a data line idles at −5 V to −15 V against chassis, a handshake line sits steady, an unused pin reads 0 V.</td></tr>
+<tr><td>A side gives only two or three repeating byte values (0x00, 0xE0, 0xFE…)</td><td><b>Right pin, wrong speed.</b> A line read much faster than it runs shows each real bit several times, so every byte is one run of 0s then 1s.</td><td>Do not move the lead. Lower the speed, or press Find speed, which now says so itself.</td></tr>
+<tr><td>Data, but unreadable</td><td>wrong speed or format</td><td>LibreTap: Find speed. Common: 9600, 19200, 4800; 8N1, or <b>7 data bits with parity</b> — 7O1 and 7E1 are a whole frame of ASCII with the 8th bit used for parity, and a tap set to 8N1 shows them as text with random high bits.</td></tr>
 <tr><td>Both sides show the same data</td><td>X and Y both on the same signal</td><td>Check: X pin 2 ↔ tap 3, Y pin 2 ↔ tap 2.</td></tr>
 <tr><td>Adapter not listed in LibreTap (Linux)</td><td>no permission for serial ports</td><td><code>sudo usermod -aG dialout $USER</code>, then log out and in.</td></tr>
 <tr><td>Wire came loose at a cup</td><td>no strain relief</td><td>Resolder; cable tie behind the hood.</td></tr>
