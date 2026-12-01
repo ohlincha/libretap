@@ -12,6 +12,9 @@
 
 #define RING_MAGIC   0x4b434954u    /* "TICK" */
 #define RING_VERSION 2              /* 2: the header carries device handles (Tick 0.8) */
+#define RING_V1_HDR  64u            /* version 1 (Tick 0.5-0.7): 64-byte header, records otherwise the same.
+                                     * A hook loaded by an older Tick stays in the program until it ends and
+                                     * keeps writing version-1 records; Tick reads them (launch.c make_ring) */
 #define RING_DATA    (1u << 20)     /* 1 MB */
 #define RING_DONE    0x80000000u
 #define RING_MAXREC  (64u * 1024)   /* larger payloads are split */
@@ -113,5 +116,7 @@ int ring_put(ring_hdr *h, ring_rec *rec, const void *p1, u32 n1, const void *p2,
 u32 ring_get(ring_hdr *h, void *buf, u32 cap);
 void ring_skip(ring_hdr *h);
 void ring_init(ring_hdr *h, u32 size);
+/* the same, for a ring an older hook writes: version 1 keeps its 64-byte header (dev_* fields absent) */
+void ring_init_version(ring_hdr *h, u32 size, u32 version);
 
 #endif

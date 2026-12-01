@@ -579,25 +579,41 @@ static int write_remote(HANDLE proc, u32 addr, u8 *local9x, const void *p, u32 n
     return WriteProcessMemory(proc, (LPVOID)(UINT_PTR)addr, p, n, &w) && w == n;
 }
 
+static char ring_note[200];             /* about a hook left from an older Tick (make_ring) */
+
 static int make_ring(DWORD pid, int mode)
 {
     sbuf b;
+    int existed;
+    u32 old;
     sb_init(&b, 32);
     sb_str(&b, "TickRing_");
     sb_u32(&b, pid);
     hmap = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ring_hdr) + RING_DATA, b.p);
+    existed = hmap && GetLastError() == ERROR_ALREADY_EXISTS;
     sb_free(&b);
     if (!hmap) return 0;
     ring = MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
     if (!ring) return 0;
-    ring_init(ring, RING_DATA);
+    /* Tick listened to this program before: that Tick's hook is still loaded and writes into this ring in its
+     * own layout (the hook of this Tick then stays out of the way). Keep that layout, or nothing is readable. */
+    old = existed && ring->magic == RING_MAGIC ? ring->version : 0;
+    if (old && old != 1 && old != RING_VERSION) {
+        copy_str(ring_note, "A listener from a different Tick version is still loaded in this program and cannot be read: "
+                 "close and restart the program (on a DOS program: NTVDM, or restart the PC).", sizeof ring_note);
+        old = RING_VERSION;
+    } else if (old == 1)
+        copy_str(ring_note, "The listener from an older Tick (0.5-0.7) is still loaded in this program: reading its records.",
+                 sizeof ring_note);
+    else ring_note[0] = 0;
+    ring_init_version(ring, RING_DATA, old == 1 ? 1 : RING_VERSION);
     ring->tick_pid = GetCurrentProcessId();
     ring->target_pid = pid;
     target_pid = pid;
     ring->pad[0] = (u32)mode;             /* 1 started by Tick, 2 attached */
     ring->pad[2] = (g_cfg.rec_serial ? 0 : KIND_SERIAL) | (g_cfg.rec_net ? 0 : KIND_NET) | (g_cfg.rec_usb ? 0 : KIND_USB) |
                    (g_cfg.rec_card ? 0 : KIND_CARD);
-    if (mode == 2 && dev_hint_handle) {         /* attached: the card's device the finder saw open */
+    if (mode == 2 && dev_hint_handle && ring->version == RING_VERSION) {   /* attached: the card's device the finder saw open */
         ring->dev_handle[0] = dev_hint_handle;
         copy_str(ring->dev_name[0], dev_hint_name, sizeof ring->dev_name[0]);
         ring->dev_seq = GetTickCount() | 1;     /* new each time: a hook left from an earlier listen sees it too */
@@ -886,6 +902,7 @@ attached:
         sb_str(&b, ")");
         ev_status("status", b.p);
         sb_free(&b);
+        if (ring_note[0]) ev_status("status", ring_note);
     }
     unlock();
     start_reader();

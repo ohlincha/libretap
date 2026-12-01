@@ -58,7 +58,11 @@ release, not from an old stick.
    that holds a port of the ticked kind ("Waiting for a program to open a serial port...") and listens to it
    ("Listening to VENDOR.EXE on COM1" and, from Tick 0.8.2, always "Listening: N bytes sent, M received", from 0;
    interface-card calls are counted too). If the counts stay at 0 while the program works the instrument, Tick is
-   not seeing its traffic: note it and use a serial tap. The program may be started before or after
+   not seeing its traffic: note it and use a serial tap.
+   A program that an older Tick listened to keeps that Tick's listener until the program ends (a DOS program:
+   until NTVDM ends, often only at a restart). Tick 0.8.3 reads a 0.5-0.7 listener's records ("The listener from
+   an older Tick ... reading its records"); Tick 0.8.0-0.8.2 recorded nothing from such a program, only "records
+   lost" (Frankie, 2026-12-01; `tests/wine-test-oldhook.sh`). The program may be started before or after
    Record; if it is closed, Tick looks again. Nothing else to choose.
    **Fallback** (Windows 95/98/ME, where Tick cannot find the program itself, or if it does not find it):
    *Settings... > Start a program...* and choose the program: from the list (programs running now, Start menu

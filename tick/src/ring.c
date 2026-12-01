@@ -1,13 +1,15 @@
 /* ring.c - see ring.h */
 #include "ring.h"
 
-#define DATA(h) ((u8 *)((h) + 1))
+#define DATA(h) ((h)->version == 1 ? (u8 *)(h) + RING_V1_HDR : (u8 *)((h) + 1))
 
-void ring_init(ring_hdr *h, u32 size)
+void ring_init(ring_hdr *h, u32 size) { ring_init_version(h, size, RING_VERSION); }
+
+void ring_init_version(ring_hdr *h, u32 size, u32 version)
 {
-    memset(h, 0, sizeof *h + size);
+    memset(h, 0, (version == 1 ? RING_V1_HDR : (u32)sizeof *h) + size);
     h->magic = RING_MAGIC;
-    h->version = RING_VERSION;
+    h->version = version;
     h->size = size;
 }
 
