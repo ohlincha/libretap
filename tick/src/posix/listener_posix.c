@@ -54,7 +54,7 @@ static void set_status(void)
                      rc.found[0] ? "; also network/USB" : "", o, i, tail);
         else if (rc.found[0])
             snprintf(status_text, sizeof status_text, "%s\nListening: %u bytes sent, %u received%s", rc.found, o, i, tail);
-        else snprintf(status_text, sizeof status_text, "%s: listening, nothing opened yet (serial, network, USB)", prog);
+        else snprintf(status_text, sizeof status_text, "%s: no traffic seen yet\nListening: %u bytes sent, %u received%s", prog, o, i, tail);
     } else if (prog[0]) snprintf(status_text, sizeof status_text, "%s has ended.", prog);
     else status_text[0] = 0;
 }

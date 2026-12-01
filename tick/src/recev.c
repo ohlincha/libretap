@@ -292,6 +292,7 @@ int recev_usb(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
         break;
     case REC_IOCTL:
         ev_begin(&b, t, "call");
+        if (c) { c->dev_calls++; c->usb_out += r->b; c->usb_in += r->c; }
         sb_str(&b, ",\"src\":\""); sb_str(&b, id);
         sb_str(&b, posix ? "\",\"call\":\"ioctl\",\"code\":\"" : "\",\"call\":\"DeviceIoControl\",\"code\":\"");
         put_hex_u(&b, r->a, 8);

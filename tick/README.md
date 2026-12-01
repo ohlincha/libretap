@@ -56,7 +56,9 @@ release, not from an old stick.
    folder; it never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the
    zip (Tick warns if it runs from a temporary copy). **Experimental:** while recording, Tick looks for the program
    that holds a port of the ticked kind ("Waiting for a program to open a serial port...") and listens to it
-   ("Listening to VENDOR.EXE on COM1", then the byte counts). The program may be started before or after
+   ("Listening to VENDOR.EXE on COM1" and, from Tick 0.8.2, always "Listening: N bytes sent, M received", from 0;
+   interface-card calls are counted too). If the counts stay at 0 while the program works the instrument, Tick is
+   not seeing its traffic: note it and use a serial tap. The program may be started before or after
    Record; if it is closed, Tick looks again. Nothing else to choose.
    **Fallback** (Windows 95/98/ME, where Tick cannot find the program itself, or if it does not find it):
    *Settings... > Start a program...* and choose the program: from the list (programs running now, Start menu

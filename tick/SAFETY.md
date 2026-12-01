@@ -2,7 +2,7 @@
 
 Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
 Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
-you do then. It describes Tick 0.8.1.
+you do then. It describes Tick 0.8.2.
 
 ## Automatic attaching (Tick 0.7.0 and later; tested on real Windows XP and 10 in virtual machines and on three instrument PCs)
 

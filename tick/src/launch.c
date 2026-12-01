@@ -78,22 +78,23 @@ static void set_status(void)
     sbuf b;
     sb_init(&b, 200);
     if (running) {
-        if (ports_seen[0] || rc.found[0]) {
-            if (ports_seen[0]) {
-                sb_str(&b, prog_name);
-                sb_str(&b, " opened ");
-                sb_str(&b, port_desc[0] ? port_desc : !lstrcmpA(ports_seen, "COM?") ? "a serial port" : ports_seen);
-                if (rc.found[0]) sb_str(&b, "; also network/USB");
-            } else sb_str(&b, rc.found);
-            sb_str(&b, "\r\nListening: ");
-            sb_u32(&b, bytes_out + rc.net_out + rc.usb_out);
-            sb_str(&b, " bytes sent, ");
-            sb_u32(&b, bytes_in + rc.net_in + rc.usb_in);
-            sb_str(&b, " received");
-        } else {
+        if (ports_seen[0]) {
             sb_str(&b, prog_name);
-            sb_str(&b, ": listening, nothing opened yet (serial, network, USB)");
+            sb_str(&b, " uses ");
+            sb_str(&b, port_desc[0] ? port_desc : !lstrcmpA(ports_seen, "COM?") ? "a serial port" : ports_seen);
+            if (rc.found[0]) sb_str(&b, "; also network/USB/card");
+        } else if (rc.found[0]) sb_str(&b, rc.found);
+        else {
+            sb_str(&b, prog_name);
+            sb_str(&b, ": no traffic seen yet");
         }
+        /* always shown, from 0, so the operator sees whether anything is being recorded */
+        sb_str(&b, "\r\nListening: ");
+        sb_u32(&b, bytes_out + rc.net_out + rc.usb_out);
+        sb_str(&b, " bytes sent, ");
+        sb_u32(&b, bytes_in + rc.net_in + rc.usb_in);
+        sb_str(&b, " received");
+        if (rc.dev_calls) { sb_str(&b, ", "); sb_u32(&b, rc.dev_calls); sb_str(&b, " card calls"); }
         if (!session_active()) sb_str(&b, " - paused, not recording");
     } else if (prog_name[0]) {
         sb_str(&b, prog_name);
