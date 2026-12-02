@@ -61,8 +61,7 @@ CompareDialog::CompareDialog(const Project& p, const Timeline& tl, QWidget* pare
     msgs_ = messages(p, tl);
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(16, 14, 16, 12);
-    auto* intro = new QLabel(QStringLiteral("What did the vendor software send differently? For each kind of message, the last one seen after "
-                                            "each moment (until the next mark). Changed bytes are highlighted."));
+    auto* intro = new QLabel(QStringLiteral("The last message of each kind after each moment, until the next mark. Changed bytes are highlighted."));
     intro->setWordWrap(true);
     intro->setObjectName(QStringLiteral("dimText"));
     v->addWidget(intro);

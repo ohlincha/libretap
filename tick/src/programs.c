@@ -459,9 +459,9 @@ static int release_listener(void)
     int r;
     if (!listener_running()) return 1;
     sb_init(&b, 400);
-    sb_str(&b, "Tick is still listening to ");
+    sb_str(&b, "Stop listening to ");
     sb_str(&b, listener_program());
-    sb_str(&b, ".\n\nStop listening to it? It keeps running normally.");
+    sb_str(&b, "? It keeps running.");
     r = MessageBoxA(g_hwnd, b.p ? b.p : "Stop listening to the program?", "Tick", MB_YESNO | MB_ICONQUESTION);
     sb_free(&b);
     if (r != IDYES) return 0;
@@ -485,11 +485,11 @@ static void choose_running(DWORD pid, const char *exe)
     sb_init(&b, 600);
     sb_str(&b, "Restart ");
     sb_str(&b, base_of(exe));
-    sb_str(&b, " under Tick to record its ports?\n\nIt will be closed and started again");
+    sb_str(&b, " under Tick to record its ports?\n\nIt is closed and started again");
     sb_str(&b, sc ? " from its shortcut." : ".");
     sb_str(&b, "\n");
     sb_str(&b, exe);
-    if (!g_win9x) sb_str(&b, "\n\nYes: restart (recommended).\nNo: listen without restarting; port settings made earlier are read once.");
+    if (!g_win9x) sb_str(&b, "\n\nYes: restart.\nNo: record without restarting.");
     r = MessageBoxA(g_hwnd, b.p, "Tick", (g_win9x ? MB_OKCANCEL : MB_YESNOCANCEL) | MB_ICONQUESTION);
     sb_free(&b);
     if (r == IDNO) {
@@ -660,10 +660,9 @@ static void choose_installed(const prog_entry *e)
     sbuf b;
     if (single_exe(e->install_dir, exe)) { programs_open_file(exe); return; }
     sb_init(&b, 600);
-    sb_str(&b, "Windows does not record which program file \"");
+    sb_str(&b, "Choose the program file (.exe) or shortcut of \"");
     sb_str(&b, e->label);
-    sb_str(&b, "\" starts.\n\nIn the next window, choose its program file (.exe), or its shortcut on the Desktop or in the "
-           "Start menu. Tip: the program's shortcut (right-click, Properties) shows the file under Target.");
+    sb_str(&b, "\" in the next window.");
     MessageBoxA(g_hwnd, b.p ? b.p : "Choose the program file (.exe).", "Tick", MB_OK | MB_ICONINFORMATION);
     sb_free(&b);
     browse_titled(g_hwnd, e->install_dir, "Choose the program file (.exe) that talks to the instrument");

@@ -210,7 +210,7 @@ MatchResult matchTraffic(const Session& ref, const Session& other) {
                         .arg(r.matches)
                         .arg(r.residual * 1000, 0, 'f', 1);
     else if (r.matches >= 3)
-        r.message = QStringLiteral("The traffic matches in more than one place (the program repeats itself; confidence %1 %). "
+        r.message = QStringLiteral("The traffic matches in more than one place (confidence %1 %). "
                                    "Press Sync on both recorders next time.").arg(int(r.confidence * 100));
     else
         r.message = QStringLiteral("Too little traffic in common to match the clocks (%1 pieces).").arg(r.matches);

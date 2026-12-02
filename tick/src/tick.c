@@ -247,7 +247,7 @@ static int ask_folder(char *out)
     sb_init(&b, 400);
     sb_str(&b, "Tick cannot save recordings next to Tick.exe (");
     sb_str(&b, g_exe_dir);
-    sb_str(&b, "). Write-protected USB stick or read-only folder?\n\nChoose the folder for the recordings in the next window.");
+    sb_str(&b, ").\n\nChoose another folder for the recordings.");
     MessageBoxA(g_hwnd, b.p ? b.p : "Choose a folder for the recordings.", "Tick", MB_OK | MB_ICONWARNING);
     sb_free(&b);
     if (!bff || !gp) return 0;
@@ -699,8 +699,7 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
 static int confirm_close(void)
 {
     if (listener_running()) {
-        int r = MessageBoxA(g_hwnd, "Tick is listening to a program. If you close Tick, that program keeps "
-                            "running normally and Tick stops recording it.\n\nClose Tick?",
+        int r = MessageBoxA(g_hwnd, "Close Tick? It stops listening; the program keeps running.",
                             "Tick", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
         return r == IDYES;
     }

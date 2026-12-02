@@ -104,8 +104,8 @@ QString UsbDevice::kindText() const {
 
 QString picoSentence(const QString& port, const QString& description) {
     if (description.contains(QLatin1String("Sniffer Stream")))
-        return QStringLiteral("USB sniffer ready (Pico on %1, USB Sniffer Stream). It records continuously, like the other sources.").arg(port);
-    return QStringLiteral("USB sniffer ready (Pico on %1). It captures in short pieces: press Record, do one action, press Stop.").arg(port);
+        return QStringLiteral("USB sniffer ready (Pico on %1, USB Sniffer Stream).").arg(port);
+    return QStringLiteral("USB sniffer ready (Pico on %1). Record one action at a time: Record, the action, Stop.").arg(port);
 }
 
 QString ftdiBaudText(int val, int idx) {
@@ -948,7 +948,7 @@ void PicoSource::streamRecord(const PicoRecord& r, double arrival) {
                                                                        {QStringLiteral("lost"), double(cap + out)}, {QStringLiteral("t_ms"), ms}}));
         if (!lostWarned_) {
             lostWarned_ = true;
-            emit problem(QStringLiteral("The USB sniffer could not keep up: %1 packets lost (more traffic than its link carries).").arg(cap + out));
+            emit problem(QStringLiteral("The USB sniffer could not keep up: %1 packets lost.").arg(cap + out));
         }
         break;
     }

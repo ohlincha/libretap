@@ -220,7 +220,7 @@ static void waiting_words(sbuf *b, int kinds)
 {
     sb_str(b, "Waiting for a program to open ");
     if ((kinds & FIND_SERIAL) && (kinds & FIND_CARD)) sb_str(b, "a serial port or an interface card...");
-    else if (kinds & FIND_CARD) sb_str(b, "an interface card (a device of the instrument's own driver)...");
+    else if (kinds & FIND_CARD) sb_str(b, "an interface card...");
     else sb_str(b, "a serial port...");
 }
 
@@ -342,7 +342,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         if (iw && iw(GetCurrentProcess(), &w) && w) is64 = 1;
     }
     if (!is64 && !fs_init()) {
-        set_status(g, "Tick cannot look for the program on this Windows (no handle list). "
+        set_status(g, "Tick cannot look for the program on this Windows. "
                       "Use Settings, \"Start a program\".");
         goto out;
     }
@@ -369,14 +369,14 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             sbuf e;
             sb_init(&e, 300);
             sb_str(&e, helper_err == 0xffffffffu
-                           ? "Tick could not write TickHelper64.exe into the session folder to look for the program"
-                           : "Windows did not start TickHelper64.exe, which looks for the program (error ");
+                           ? "Tick could not write TickHelper64.exe into the session folder"
+                           : "Windows did not start TickHelper64.exe (error ");
             if (helper_err != 0xffffffffu) {
                 sb_u32(&e, helper_err);
                 sb_str(&e, helper_err == 225 ? ": a virus scanner blocked it)"
                            : helper_err == 5 || helper_err == 32 ? ": a virus scanner may still be checking it)" : ")");
             }
-            sb_str(&e, ". Trying again; if this stays, use Settings, \"Start a program\".");
+            sb_str(&e, ". If this stays, use Settings, \"Start a program\".");
             set_status(g, e.p ? e.p : "");
             if (helper_err != helper_err_told) { ev_status("error", e.p ? e.p : ""); helper_err_told = helper_err; }
             sb_free(&e);
@@ -388,7 +388,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         if (WaitForSingleObject(a->stop, 0) == WAIT_OBJECT_0) break;
         if (nh < 0) {
             if (is64) helper_close(&hp);            /* start it again next round */
-            set_status(g, "Tick could not read the list of open ports; trying again...");
+            set_status(g, "Tick could not read the list of open ports.");
             delay = 3000;
             continue;
         }
@@ -550,8 +550,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 sb_str(&b, "Could not listen to "); sb_str(&b, name);
                 sb_str(&b, " (process "); sb_u32(&b, pid); sb_str(&b, "): ");
                 sb_str(&b, err);
-                sb_str(&b, " Trying again in "); sb_u32(&b, wait / 1000); sb_str(&b, " s.");
-                set_status(g, b.p ? b.p : "");
+                                set_status(g, b.p ? b.p : "");
                 ev_status("error", b.p ? b.p : "");
             }
             sb_free(&b);
@@ -590,8 +589,7 @@ int finder_start(int kinds)
         if (kinds & FIND_USB)
             sb_str(&b, "USB: Tick does not find the program automatically. Use Settings, \"Start a program\".");
         if ((kinds & FIND_NET) && !(kinds & FIND_USB))
-            sb_str(&b, "Network: use a mirroring switch with LibreTap, or Settings, \"Start a program\" (Tick then "
-                       "records its connections, and TLS decrypted where the program uses OpenSSL).");
+            sb_str(&b, "Network: use Settings, \"Start a program\", or a mirroring switch with LibreTap.");
         set_status(g, b.p ? b.p : "");
         sb_free(&b);
         return 0;

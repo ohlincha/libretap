@@ -215,7 +215,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     rec_.cameraHandler = [this](const QJsonObject& r) { return cameraCommand(&feed_, r); };
     control_ = std::make_unique<ControlServer>([this](const QJsonObject& r) { return rec_.handleCommand(r); });
     if (!control_->listen(&controlProblem_)) statusBar()->showMessage(controlProblem_);
-    else statusBar()->showMessage(QStringLiteral("Agents and scripts can control this window: LibreTapCLI status, mark, sync, stop"));
+    else statusBar()->showMessage(QStringLiteral("LibreTapCLI can control this window."));
 
     connect(&rec_, &Recorder::recorded, this, [this](const QJsonObject& e) {
         const QString k = e.value(QStringLiteral("kind")).toString();
@@ -269,7 +269,7 @@ MainWindow::~MainWindow() {
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (rec_.isRecording() &&
-        QMessageBox::question(this, QStringLiteral("Stop recording?"), QStringLiteral("A recording is running. Stop it and quit?")) != QMessageBox::Yes) {
+        QMessageBox::question(this, QStringLiteral("Stop recording?"), QStringLiteral("Stop the recording and quit? The recording is kept.")) != QMessageBox::Yes) {
         e->ignore();
         return;
     }
@@ -345,8 +345,7 @@ QWidget* MainWindow::buildRecordPage() {
     auto* tapButtons = new QHBoxLayout;
     tapButtons->setSpacing(6);
     swap_ = new QPushButton(QStringLiteral("Swap sides"));
-    swap_->setToolTip(QStringLiteral("The PC side is the adapter on the tap lead that carries what the PC sends (DB-9 pin 3).\n"
-                                     "Not sure? Record a few seconds: the PC usually speaks first."));
+    swap_->setToolTip(QStringLiteral("Swap the PC and instrument sides."));
     connect(swap_, &QPushButton::clicked, this, [this] {
         std::swap(portA_, portB_);
         auto s = settings();
@@ -355,7 +354,7 @@ QWidget* MainWindow::buildRecordPage() {
         refreshConnections();
     });
     speed_ = new QPushButton(QStringLiteral("Find speed"));
-    speed_->setToolTip(QStringLiteral("Listens at each common speed while the vendor software talks to the instrument"));
+    speed_->setToolTip(QStringLiteral("Find the baud rate while the vendor software talks to the instrument."));
     connect(speed_, &QPushButton::clicked, this, &MainWindow::findSpeed);
     advanced_ = new QPushButton(QStringLiteral("Advanced…"));
     connect(advanced_, &QPushButton::clicked, this, &MainWindow::advancedDialog);
@@ -476,7 +475,7 @@ QWidget* MainWindow::buildRecordPage() {
     sync_ = new QPushButton(QStringLiteral("Sync"));
     sync_->setObjectName(QStringLiteral("sync"));
     sync_->setMinimumHeight(40);
-    sync_->setToolTip(QStringLiteral("Press at the same moment as Sync in Tick on the instrument PC: it lines up the two clocks"));
+    sync_->setToolTip(QStringLiteral("Press together with Sync in Tick to line up the two clocks."));
     connect(sync_, &QPushButton::clicked, this, [this] { rec_.sync(); });
     mb->addWidget(mark_, 2);
     mb->addWidget(sync_, 1);
@@ -507,7 +506,7 @@ QWidget* MainWindow::buildTimelinePage() {
     tlTitle_->setObjectName(QStringLiteral("title"));
     auto* addTick = new QPushButton(QStringLiteral("Add Tick session…"));
     addTick->setObjectName(QStringLiteral("addTick"));
-    addTick->setToolTip(QStringLiteral("Combine a recording that Tick made on the instrument PC at the same time"));
+    addTick->setToolTip(QStringLiteral("Add a Tick recording made at the same time."));
     connect(addTick, &QPushButton::clicked, this, &MainWindow::addTickDialog);
     auto* analyze = new QPushButton(QStringLiteral("Analyze"));
     analyze->setObjectName(QStringLiteral("suggested"));
@@ -620,7 +619,7 @@ QWidget* MainWindow::buildTimelinePage() {
 
 void MainWindow::setDemo(bool on) {
     demo_ = on;
-    demoButton_->setText(on ? QStringLiteral("Leave the demo (use the real connections)") : QStringLiteral("Demo (no hardware)"));
+    demoButton_->setText(on ? QStringLiteral("Leave the demo") : QStringLiteral("Demo (no hardware)"));
     refreshConnections();
     if (on) {
         useCamera_->setChecked(true);
@@ -657,7 +656,7 @@ void MainWindow::refreshConnections() {
         tapText_->setText(g.ready ? QStringLiteral("<b>Serial tap ready.</b> ") + g.sentence.mid(18) : g.sentence);
         setDot(tapDot_, g.ready ? "ok" : "warn");
         speedText_->setText(g.ready ? QStringLiteral("%1 baud, %2").arg(c.line.baud).arg(c.line.text()) : QString());
-        speedText_->setToolTip(QStringLiteral("Not sure of the speed? Press Find speed while the vendor software talks to the instrument."));
+        speedText_->setToolTip(QStringLiteral("Serial speed and frame format."));
     }
     // USB sniffer
     const auto picos = listPicos();
@@ -681,7 +680,7 @@ void MainWindow::refreshConnections() {
             const QString cur = ifaceBox_->count() ? ifaceBox_->currentData().toString() : settings().value(QStringLiteral("ethIface")).toString();
             ifaceBox_->clear();
             ifaceBox_->addItem(QStringLiteral("automatic"), QString());
-            ifaceBox_->setItemData(0, QStringLiteral("The wired port that sees the most traffic when recording starts"), Qt::ToolTipRole);
+            ifaceBox_->setItemData(0, QStringLiteral("The wired port with the most traffic."), Qt::ToolTipRole);
             for (const NetInterface& n : ifs) ifaceBox_->addItem(n.label, n.name);
             const int k = ifaceBox_->findData(cur);
             ifaceBox_->setCurrentIndex(k >= 0 ? k : 0);
@@ -724,7 +723,7 @@ void MainWindow::refreshConnections() {
     cameraBox_->setVisible(!cams.empty());
     useCamera_->setVisible(!cams.empty());
     if (cams.empty()) {
-        camText_->setText(QStringLiteral("No camera found. Not needed when Tick records the PC's screen; otherwise connect a webcam pointed at it."));
+        camText_->setText(QStringLiteral("No camera found."));
         setDot(camDot_, "off");
         preview_->setPlaceholder(QStringLiteral("No camera.\nTraffic is still recorded."));
     } else if (!useCamera_->isChecked()) {
@@ -746,8 +745,8 @@ void MainWindow::updateReadability() {
     if (!r.valid) return;
     const QString where = feed_.region().isEmpty() ? QStringLiteral("whole picture") : QStringLiteral("screen");
     readText_->setText(QStringLiteral("<b>%1</b> (%2, score %3)").arg(r.verdict, where).arg(r.score));
-    readText_->setToolTip(QStringLiteral("Sharpness %1, contrast %2, burnt out %3 %. Checked on the %4 about once a second.")
-                              .arg(r.sharpness, 0, 'f', 1).arg(r.contrast, 0, 'f', 0).arg(r.clipped * 100, 0, 'f', 1).arg(where));
+    readText_->setToolTip(QStringLiteral("Sharpness %1, contrast %2, burnt out %3 %.")
+                              .arg(r.sharpness, 0, 'f', 1).arg(r.contrast, 0, 'f', 0).arg(r.clipped * 100, 0, 'f', 1));
     setDot(readDot_, r.ok() ? "ok" : "warn");
 }
 
@@ -833,8 +832,7 @@ void MainWindow::pictureDialog() {
         }
     }
     if (controls.empty()) {
-        auto* l = new QLabel(QStringLiteral("LibreTap cannot change this camera's settings. Camera settings are available on Linux only "
-                                            "for now (on Windows and macOS LibreTap reads cameras through ffmpeg). The readability check works."));
+        auto* l = new QLabel(QStringLiteral("This camera's settings cannot be changed here."));
         l->setWordWrap(true);
         v->addWidget(l);
     }
@@ -866,7 +864,7 @@ void MainWindow::pictureDialog() {
     buttons->addStretch(1);
     buttons->addWidget(close);
     v->addLayout(buttons);
-    auto* note = new QLabel(QStringLiteral("Changes are saved for this camera. When LibreTap closes the camera, its settings return to what they were."));
+    auto* note = new QLabel(QStringLiteral("Saved for this camera. The camera returns to its previous settings when it is closed."));
     note->setWordWrap(true);
     note->setObjectName(QStringLiteral("dimText"));
     v->addWidget(note);
@@ -920,13 +918,13 @@ void MainWindow::updateRecordUi() {
         const QJsonObject st = rec_.status();
         const QJsonObject s0 = st.value(QStringLiteral("stats")).toObject();
         if (s0.contains(QStringLiteral("usb_events")) && s0.value(QStringLiteral("usb_mode")).toString() != QLatin1String("stream")) {
-            attention_->setText(QStringLiteral("USB: do one action, then press Stop. The sniffer's memory holds well under a minute."));
+            attention_->setText(QStringLiteral("USB: do one action, then press Stop (within a minute)."));
             attention_->setVisible(true);
         }
         if (!demo_ && rec_.elapsed() > 8 && s0.contains(QStringLiteral("bytes_a"))) {
             const bool noA = s0.value(QStringLiteral("bytes_a")).toInt() == 0, noB = s0.value(QStringLiteral("bytes_b")).toInt() == 0;
             if (noA || noB) {
-                attention_->setText(noA && noB ? QStringLiteral("Nothing on the link yet. Is the vendor software talking to the instrument, and the tap plugged in between?")
+                attention_->setText(noA && noB ? QStringLiteral("No data yet. Check that the vendor software is talking to the instrument and that the tap is connected.")
                                                : QStringLiteral("No data from the %1 side yet. Check that lead of the tap, or the speed (Find speed).")
                                                      .arg(noA ? QStringLiteral("PC") : QStringLiteral("instrument")));
                 attention_->setVisible(true);
@@ -952,8 +950,7 @@ void MainWindow::updateRecordUi() {
 bool MainWindow::setupCapture() {
     const QStringList cmd = captureSetupCommand();
     if (cmd.isEmpty()) return false;
-    QProgressDialog pd(QStringLiteral("Setting up network capture: installing Wireshark if needed and allowing you to capture.\n"
-                                      "Your password is asked for in a separate window."),
+    QProgressDialog pd(QStringLiteral("Setting up network capture…\nEnter your password in the window that opens."),
                        QString(), 0, 0, this);
     pd.setWindowTitle(QStringLiteral("Network capture"));
     pd.setMinimumDuration(0);
@@ -969,7 +966,7 @@ bool MainWindow::setupCapture() {
     refreshConnections();
     const CaptureAccess acc = captureAccess();
     if (p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0 && acc.ok) {
-        QMessageBox::information(this, QStringLiteral("Network capture"), QStringLiteral("Network capture is set up. You can record the network now."));
+        QMessageBox::information(this, QStringLiteral("Network capture"), QStringLiteral("Network capture is set up."));
         return true;
     }
     const QString out = QString::fromLocal8Bit(p.readAll()).trimmed().right(600);
@@ -1059,17 +1056,16 @@ void MainWindow::findSpeed() {
 
 void MainWindow::switchHelp() {
     QMessageBox::information(this, QStringLiteral("Setting up the switch"),
-        QStringLiteral("<p>A normal switch only sends this computer its own traffic. A switch with <b>port mirroring</b> "
-                       "(e.g. TP-Link TL-SG105E) can copy the instrument's and the PC's traffic to it.</p>"
+        QStringLiteral("<p>A switch with <b>port mirroring</b> (e.g. TP-Link TL-SG105E) copies the instrument's and the PC's "
+                       "traffic to this computer.</p>"
                        "<ol><li>Connect this computer alone to the switch. Its address is 192.168.0.1: give this computer "
                        "192.168.0.10 / 255.255.255.0 on that port and open <tt>http://192.168.0.1</tt> (user admin, password admin; "
                        "set a new one).</li>"
                        "<li>Monitoring ▸ Port Mirror: enable; <b>mirroring port</b> = this computer's port (say 5); "
                        "<b>mirrored ports</b> = the instrument's and the PC's ports (say 1 and 2), each with Ingress and Egress. "
                        "Apply, then System ▸ Save Config.</li>"
-                       "<li>Plug the instrument into port 1 and its PC into port 2. They keep their own addresses; the switch is "
-                       "invisible to them. This computer only listens.</li></ol>"
-                       "<p>Menu names are from TP-Link's documentation; check them on your switch.</p>"));
+                       "<li>Plug the instrument into port 1 and its PC into port 2.</li></ol>"
+                       "<p>Menu names may differ on other switches.</p>"));
 }
 
 void MainWindow::advancedDialog() {
@@ -1414,7 +1410,7 @@ bool MainWindow::addSession(const QString& folder) {
 
 void MainWindow::addTickDialog() {
     if (project_.sessions.empty()) {
-        QMessageBox::information(this, QStringLiteral("Add Tick session"), QStringLiteral("Open or record a recording first; the Tick session is added to it."));
+        QMessageBox::information(this, QStringLiteral("Add Tick session"), QStringLiteral("Open or record a recording first."));
         return;
     }
     const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("Tick's session folder (from the USB stick)"), QDir::homePath());
@@ -1437,25 +1433,23 @@ void MainWindow::copyTickDialog() {
         return;
     }
     QMessageBox::information(this, title,
-                             QStringLiteral("<p>Tick is in <b>%1</b>.</p><p>On the old PC, nothing needs installing: open that folder and "
-                                            "run <b>Tick.exe</b> (Windows 95 to 11) or <b>tick</b> (Linux). Read <b>SAFETY.md</b> first: "
-                                            "it says what Tick does and how to get back to normal if anything goes wrong.</p>"
-                                            "<p>Afterwards, bring the stick back and use <i>Add Tick session…</i>.</p>")
+                             QStringLiteral("<p>Tick is in <b>%1</b>.</p><p>On the instrument PC, run <b>Tick.exe</b> (Windows) or <b>tick</b> "
+                                            "(Linux) from that folder. Read <b>SAFETY.md</b> first.</p>"
+                                            "<p>Then add the session with <i>Add Tick session…</i>.</p>")
                                  .arg(QDir::toNativeSeparators(QDir(d).filePath(QStringLiteral("Tick")))));
 }
 
 void MainWindow::clocksDialog() {
     if (project_.sessions.size() < 2) {
         QMessageBox::information(this, QStringLiteral("Clocks"),
-                                 QStringLiteral("This recording has one clock only. Add a Tick session to combine two recordings."));
+                                 QStringLiteral("This recording has one clock. Add a Tick session first."));
         return;
     }
     QDialog d(this);
     d.setWindowTitle(QStringLiteral("Clocks"));
     d.resize(720, 300);
     auto* v = new QVBoxLayout(&d);
-    auto* l = new QLabel(QStringLiteral("Each recorder has its own clock. LibreTap lines them up by the traffic both saw, or by Sync presses. "
-                                        "You can also shift a session by hand (seconds added to its times)."));
+    auto* l = new QLabel(QStringLiteral("Shift: seconds added to a session's times."));
     l->setWordWrap(true);
     v->addWidget(l);
     auto* t = new QTableWidget(int(project_.sessions.size()), 4);

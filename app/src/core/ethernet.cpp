@@ -173,7 +173,7 @@ CaptureAccess captureAccess() {
     for (int i = 0; i < 4 && !bpf; ++i) bpf = QFileInfo(QStringLiteral("/dev/bpf%1").arg(i)).isReadable();
     a.ok = bpf;
     a.sentence = bpf ? QStringLiteral("Ethernet capture ready.")
-                     : QStringLiteral("macOS does not let LibreTap capture yet: install Wireshark's \"ChmodBPF\" (part of the Wireshark installer), then log in again.");
+                     : QStringLiteral("Network capture is not allowed: install Wireshark's \"ChmodBPF\" (part of the Wireshark installer), then log in again.");
     return a;
 #else
     a.ok = true;   // Windows: Npcap decides; dumpcap's own message is shown if it refuses

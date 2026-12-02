@@ -216,7 +216,7 @@ static void wrap(int x, int y, const char *s, int max_chars, int lines, u32 rgb,
 static void page_main(void)
 {
     int rec = session_active(), y = 210;
-    const char *q = asking_close ? (listener_running() ? "Close Tick? Recording stops; the program keeps running, without Tick listening."
+    const char *q = asking_close ? (listener_running() ? "Close Tick? Recording stops; the program keeps running."
                                                        : "Stop recording and close Tick?") : app_question();
     const char *m = app_message(), *ls = listener_status();
     char l[TICK_PATH + 40];

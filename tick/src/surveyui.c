@@ -35,14 +35,14 @@ const char *findout_status(void)
     sbuf b;
     if (!running) return "";
     sb_init(&b, 200);
-    sb_str(&b, "Find out: looking at what each program holds (read-only, nothing is loaded into programs)... ");
+    sb_str(&b, "Find out: looking at the ports and connections programs use (read-only)... ");
     if (total_looks) {
         sb_u32(&b, (u32)(done_looks > 0 ? (done_looks - 1) * 2 : 0));
         sb_str(&b, " of ");
         sb_u32(&b, (u32)((total_looks - 1) * 2));
         sb_str(&b, " s");
     }
-    sb_str(&b, "\r\nUse the vendor program meanwhile (connect, start a measurement): short connections are caught too.");
+    sb_str(&b, "\r\nUse the vendor program meanwhile (connect, start a measurement).");
     copy_str(s, b.p ? b.p : "", sizeof s);
     sb_free(&b);
     return s;

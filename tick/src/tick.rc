@@ -46,12 +46,12 @@ BEGIN
   AUTOCHECKBOX "Leave Tick's own window out of screenshots", IDC_MASK, 8, 66, 240, 10
   AUTOCHECKBOX "Keep Tick on top of other windows", IDC_TOPMOST, 8, 78, 240, 10
   AUTOCHECKBOX "Screenshots show only the instrument program's windows (rest black)", IDC_PROGONLY, 8, 90, 244, 10
-  LTEXT "That is the program Tick listens to. Otherwise:", -1, 20, 104, 160, 8
+  LTEXT "Or pick another program's window:", -1, 20, 104, 160, 8
   PUSHBUTTON "Pick window", IDC_PICKWIN, 182, 101, 70, 14
   AUTOCHECKBOX "Copy the started program's settings files (*.ini, *.cfg...)", IDC_COPYSET, 8, 122, 240, 10
-  LTEXT "Tick finds the program itself. On Windows 95/98, or if it does not find it:", IDC_STARTPROGTXT, 8, 138, 244, 8
+  LTEXT "If Tick does not find the program:", IDC_STARTPROGTXT, 8, 138, 244, 8
   PUSHBUTTON "Start a program...", IDC_STARTPROG, 8, 150, 100, 14
-  LTEXT "Recordings go to TickSessions next to Tick.exe. If Tick cannot write there, it asks where.", -1, 8, 174, 244, 20
+  LTEXT "Recordings go to TickSessions next to Tick.exe.", -1, 8, 174, 244, 20
   PUSHBUTTON "Open sessions folder", IDC_OPENDIR, 8, 196, 100, 14
   LTEXT "", IDC_INFO, 8, 218, 244, 40
   DEFPUSHBUTTON "OK", IDOK, 146, 262, 50, 14
@@ -64,7 +64,7 @@ STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Start a program"
 FONT 8, "MS Sans Serif"
 BEGIN
-  LTEXT "Which program talks to the instrument? Choose it, Browse for it, or Pick its window. A program or shortcut can also be dropped onto Tick.", -1, 8, 6, 284, 18
+  LTEXT "Choose the program that talks to the instrument, or drop it onto Tick.", -1, 8, 6, 284, 18
   LISTBOX IDC_PLIST, 8, 28, 284, 134, LBS_NOTIFY | WS_VSCROLL | WS_HSCROLL | WS_BORDER | WS_TABSTOP
   LTEXT "", IDC_PDETAIL, 8, 166, 284, 10, SS_NOPREFIX
   DEFPUSHBUTTON "Start", IDOK, 8, 184, 50, 14

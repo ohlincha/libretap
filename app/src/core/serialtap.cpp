@@ -250,7 +250,7 @@ QString latencyHint(const QString& port) {
     if (dev.isEmpty() || !f.open(QIODevice::ReadOnly)) return {};
     const int ms = f.readAll().trimmed().toInt();
     if (ms > 1)
-        return QStringLiteral("%1 holds bytes for %2 ms (FTDI latency timer); for sharper timing run: echo 1 | sudo tee %3")
+        return QStringLiteral("%1: latency timer %2 ms. For exact timing run: echo 1 | sudo tee %3")
             .arg(dev).arg(ms).arg(f.fileName());
 #else
     (void)port;
