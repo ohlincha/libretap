@@ -57,7 +57,7 @@ namespace {
 // The pretend vendor program of demo.h, drawn at 1280×800, 10 frames a second.
 class DemoCamera : public Camera {
 public:
-    QString name() const override { return QStringLiteral("Demo camera (a pretend instrument PC)"); }
+    QString name() const override { return QStringLiteral("Demo camera (simulated instrument PC)"); }
     std::vector<CameraMode> modes() const override { return {{1280, 800, 10}, {640, 400, 10}}; }
     CameraMode mode() const override { return mode_; }
     bool start(const CameraMode& m, QString*) override {
@@ -783,7 +783,7 @@ std::vector<CameraInfo> Camera::list(bool withDemo) {
         out.push_back({QStringLiteral("sim:manualfocus"), QStringLiteral("Simulated camera (manual focus)")});
     }
     if (withDemo || qEnvironmentVariableIntValue("LIBRETAP_DEMO_CAMERA"))   // screenshots: the pretend PC as a camera
-        out.push_back({QStringLiteral("demo"), QStringLiteral("Demo camera (a pretend instrument PC)")});
+        out.push_back({QStringLiteral("demo"), QStringLiteral("Demo camera (simulated instrument PC)")});
     return out;
 }
 

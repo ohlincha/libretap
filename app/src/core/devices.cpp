@@ -132,7 +132,7 @@ QJsonObject connectionsJson() {
     const auto cams = Camera::list(false);
     for (const CameraInfo& c : cams) cameras.append(QJsonObject{{QStringLiteral("id"), c.id}, {QStringLiteral("name"), c.name}});
     const TapGuess g = guessTap(ad);
-    const QString camSentence = cams.empty() ? QStringLiteral("No camera found (fine when Tick records the screen on the instrument PC).")
+    const QString camSentence = cams.empty() ? QStringLiteral("No camera found (not needed when Tick records the screen on the instrument PC).")
                                              : QStringLiteral("Camera: %1.").arg(cams.front().name);
     QJsonArray picos, ifaces;
     for (const Adapter& a : listPicos()) picos.append(a.toJson());

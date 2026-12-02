@@ -169,7 +169,7 @@ int cmdRecord(const QStringList& args) {
                   {QStringLiteral("names"), QStringLiteral("names of the two sides"), QStringLiteral("a,b")},
                   {QStringLiteral("camera"), QStringLiteral("camera id, auto or none"), QStringLiteral("id"), QStringLiteral("none")},
                   {QStringLiteral("every"), QStringLiteral("seconds between stills"), QStringLiteral("s"), QStringLiteral("0.5")},
-                  {QStringLiteral("demo"), QStringLiteral("a pretend instrument")},
+                  {QStringLiteral("demo"), QStringLiteral("a simulated instrument")},
                   {QStringLiteral("no-tap"), QStringLiteral("camera only")},
                   {QStringLiteral("out"), QStringLiteral("workspace"), QStringLiteral("dir")},
                   {QStringLiteral("name"), QStringLiteral("added to the folder name"), QStringLiteral("name")},

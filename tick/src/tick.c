@@ -935,7 +935,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *x)
     }
     sb_str(&b, "\r\nWindows 0x");
     sb_hex32(&b, (u32)g_winver, 8);
-    sb_str(&b, "\r\n\r\nThe recording so far is kept. Please send tick-crash.txt (next to Tick.exe) to the LibreTap developers.\r\n");
+    sb_str(&b, "\r\n\r\nThe recording so far is kept. Send tick-crash.txt (next to Tick.exe) to the LibreTap developers.\r\n");
     copy_str(path, g_exe_dir, TICK_PATH);
     lstrcatA(path, "tick-crash.txt");
     f = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);

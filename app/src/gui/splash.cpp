@@ -518,7 +518,7 @@ QImage drawSplash(qreal dpr, bool dark) {
     f.setItalic(true);
     p.setFont(f);
     p.setPen(dark ? kTeal : QColor("#4c837e"));
-    p.drawText(QRectF(438, 124, 230, 54), Qt::AlignLeft, QStringLiteral("Your instrument outlived\nits computer"));
+    p.drawText(QRectF(438, 124, 230, 54), Qt::AlignLeft, QStringLiteral("Protocol recording for\nlaboratory instruments"));
     f.setItalic(false);
     f.setPixelSize(13);
     p.setFont(f);

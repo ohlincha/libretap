@@ -258,7 +258,7 @@ static int system_process(const char *n)
 
 static void extra_kinds(sbuf *b, int kinds)
 {
-    if (kinds & FIND_USB) sb_str(b, "\r\nUSB: finding the program by itself is not built yet.");
+    if (kinds & FIND_USB) sb_str(b, "\r\nUSB: Tick does not find the program automatically; use Settings, \"Start a program\".");
     else if (kinds & FIND_NET) sb_str(b, "\r\nNetwork: use a mirroring switch with LibreTap.");
 }
 
@@ -588,7 +588,7 @@ int finder_start(int kinds)
     if (!(kinds & (FIND_SERIAL | FIND_CARD))) {
         sb_init(&b, 200);
         if (kinds & FIND_USB)
-            sb_str(&b, "USB: finding the program by itself is not built yet. Use Settings, \"Start a program\".");
+            sb_str(&b, "USB: Tick does not find the program automatically. Use Settings, \"Start a program\".");
         if ((kinds & FIND_NET) && !(kinds & FIND_USB))
             sb_str(&b, "Network: use a mirroring switch with LibreTap, or Settings, \"Start a program\" (Tick then "
                        "records its connections, and TLS decrypted where the program uses OpenSSL).");

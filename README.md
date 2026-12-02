@@ -48,7 +48,7 @@ instrument.
 - **For AI assistants**: [AGENTS.md](AGENTS.md) — commands, workflow with the operator, safety rules.
 - **Cora 5000 example**: `LibreTap --demo cora` opens a real (filtered) recording of an Anton Paar Cora 5000 Raman
   spectrometer's vendor software with its protocol description (95 % of the bytes explained).
-- **Demo**: no hardware? `LibreTap --demo` (or Help ▸ Try the demo) records a pretend instrument.
+- **Demo**: no hardware? `LibreTap --demo` (or Help ▸ Demo) records a simulated instrument.
 
 **Status: version 0.1, untested on real hardware.** Tested with pseudo-terminals, a simulated Pico, synthetic
 network captures and a stand-in dumpcap, simulated cameras, and real Tick sessions recorded under Wine; Windows and

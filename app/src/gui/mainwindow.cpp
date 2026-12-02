@@ -187,20 +187,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     file->addAction(QStringLiteral("Add &Tick session…"), this, &MainWindow::addTickDialog);
     file->addAction(QStringLiteral("Copy Tick to a &USB stick…"), this, &MainWindow::copyTickDialog);
     file->addSeparator();
-    help->addAction(QStringLiteral("Try the &demo (no hardware)"), this, [this] {
+    help->addAction(QStringLiteral("&Demo (no hardware)"), this, [this] {
         setDemo(true);
         showRecordPage();
     });
     help->addAction(QStringLiteral("&About LibreTap"), this, [this] {
         QMessageBox::about(this, QStringLiteral("About LibreTap"),
-                           QStringLiteral("<h3>LibreTap %1</h3><p><i>Your instrument outlived its computer.</i></p>"
+                           QStringLiteral("<h3>LibreTap %1</h3>"
                                           "<p>LibreTap records what old vendor software says to its instrument, through passive "
                                           "listen-only taps, together with pictures of the old PC's screen. Afterwards the timeline "
-                                          "shows both side by side, so the protocol can be understood and the instrument freed from "
-                                          "its old computer.</p><p>Tick, a small companion program for the old PC, records its screen "
+                                          "shows both side by side, so that the protocol can be worked out.</p><p>Tick, a small companion program for the old PC, records its screen "
                                           "and the vendor program's port calls; add its folder with File ▸ Add Tick session.</p>"
                                           "<p>Agents and scripts: <tt>LibreTapCLI status | start | mark | sync | stop</tt> control this "
-                                          "window.</p><p>MIT licence.</p>").arg(QStringLiteral(LIBRETAP_VERSION)));
+                                          "window.</p><p>C. André Ohlin, Umeå University<br>MIT licence.</p>").arg(QStringLiteral(LIBRETAP_VERSION)));
     });
     file->addSeparator();
     auto* quit = file->addAction(QStringLiteral("&Quit"), QKeySequence::Quit, this, &QWidget::close);
@@ -289,7 +288,7 @@ QWidget* MainWindow::buildRecordPage() {
     outer->addLayout(top, 1);
 
     preview_ = new PictureView;
-    preview_->setPlaceholder(QStringLiteral("No camera.\nThe traffic is recorded all the same."));
+    preview_->setPlaceholder(QStringLiteral("No camera.\nTraffic is still recorded."));
     auto* previewCol = new QVBoxLayout;
     previewCol->setSpacing(6);
     previewCol->addWidget(preview_, 1);
@@ -389,7 +388,7 @@ QWidget* MainWindow::buildRecordPage() {
     connect(cameraBox_, &QComboBox::activated, this, [this] {
         if (useCamera_->isChecked()) openCamera(cameraBox_->currentData().toString());
     });
-    demoButton_ = new QPushButton(QStringLiteral("No hardware here? Try the demo"));
+    demoButton_ = new QPushButton(QStringLiteral("Demo (no hardware)"));
     demoButton_->setFlat(true);
     demoButton_->setObjectName(QStringLiteral("link"));
     connect(demoButton_, &QPushButton::clicked, this, [this] { setDemo(!demo_); });
@@ -420,7 +419,7 @@ QWidget* MainWindow::buildRecordPage() {
     ifaceBox_ = new QComboBox;
     ifaceBox_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     ifaceBox_->setMinimumContentsLength(14);
-    switchHelp_ = new QPushButton(QStringLiteral("Switch setup?"));
+    switchHelp_ = new QPushButton(QStringLiteral("Switch setup"));
     switchHelp_->setObjectName(QStringLiteral("link"));
     switchHelp_->setToolTip(QStringLiteral("How to make the switch copy the instrument's traffic to this computer"));
     connect(switchHelp_, &QPushButton::clicked, this, &MainWindow::switchHelp);
@@ -621,7 +620,7 @@ QWidget* MainWindow::buildTimelinePage() {
 
 void MainWindow::setDemo(bool on) {
     demo_ = on;
-    demoButton_->setText(on ? QStringLiteral("Leave the demo (use the real connections)") : QStringLiteral("No hardware here? Try the demo"));
+    demoButton_->setText(on ? QStringLiteral("Leave the demo (use the real connections)") : QStringLiteral("Demo (no hardware)"));
     refreshConnections();
     if (on) {
         useCamera_->setChecked(true);
@@ -649,7 +648,7 @@ void MainWindow::refreshConnections() {
     adapters_ = listAdapters();
     const TapConfig c = tapConfig();
     if (demo_) {
-        tapText_->setText(QStringLiteral("<b>Demo:</b> a pretend instrument on a pretend serial tap. Press Record to try LibreTap."));
+        tapText_->setText(QStringLiteral("<b>Demo:</b> a simulated instrument on a simulated serial tap. Press Record to start."));
         setDot(tapDot_, "ok");
         speedText_->setText(QString());
     } else {
@@ -725,9 +724,9 @@ void MainWindow::refreshConnections() {
     cameraBox_->setVisible(!cams.empty());
     useCamera_->setVisible(!cams.empty());
     if (cams.empty()) {
-        camText_->setText(QStringLiteral("No camera found. Fine when Tick records the PC's screen; otherwise plug in a webcam aimed at it."));
+        camText_->setText(QStringLiteral("No camera found. Not needed when Tick records the PC's screen; otherwise connect a webcam pointed at it."));
         setDot(camDot_, "off");
-        preview_->setPlaceholder(QStringLiteral("No camera.\nThe traffic is recorded all the same."));
+        preview_->setPlaceholder(QStringLiteral("No camera.\nTraffic is still recorded."));
     } else if (!useCamera_->isChecked()) {
         camText_->setText(QStringLiteral("Camera off: no pictures of the screen will be kept."));
         setDot(camDot_, "off");
@@ -887,7 +886,7 @@ void MainWindow::openCamera(const QString& id) {
     if (pictureDlg_) pictureDlg_->close();   // its settings belonged to the camera being closed
     cameraId_ = id;
     if (id.isEmpty()) {
-        preview_->setPlaceholder(QStringLiteral("Camera off.\nThe traffic is recorded all the same."));
+        preview_->setPlaceholder(QStringLiteral("Camera off.\nTraffic is still recorded."));
         return;
     }
     preview_->setPlaceholder(QStringLiteral("Starting the camera…"));
