@@ -566,6 +566,7 @@ static const struct { const char *name; u32 cls; const char *what; } hints[] = {
     {"ssleay32.dll", M_TLS, "OpenSSL: encryption (TLS)"},
     {"libssl", M_TLS, "OpenSSL: encryption (TLS)"},
     {"libcrypto", M_TLS, "OpenSSL: encryption"},
+    {"(ssl)", M_TLS, "SSL/TLS library (OpenSSL may be built into it)"},   /* any other name with "ssl" in it */
     {"hid.dll", M_USB, "HID: USB HID devices"},
     {"winusb.dll", M_USB, "WinUSB: USB devices"},
     {"libusb", M_USB, "libusb: USB devices"},
@@ -592,11 +593,16 @@ static const struct { const char *name; u32 cls; const char *what; } hints[] = {
 static int hint_of(const char *base)
 {
     int i;
+    const char *q;
     for (i = 0; hints[i].name; i++) {
         const char *h = hints[i].name;
         u32 n = (u32)strlen(h);
+        if (h[0] == '(') continue;
         if (h[n - 4] == '.' ? ieq(base, h) : ipre(base, h)) return i;
     }
+    for (q = base; *q; q++)         /* e.g. a vendor's VENDOR.DLL, which carries OpenSSL 1.0.1 inside */
+        if ((q[0] | 32) == 's' && (q[1] | 32) == 's' && (q[2] | 32) == 'l')
+            for (i = 0; hints[i].name; i++) if (!strcmp(hints[i].name, "(ssl)")) return i;
     return -1;
 }
 
@@ -986,8 +992,15 @@ static void recommend(survey *S, sv_proc *p, rec *r, int *nr)
         sb_str(&t, ": use the mirroring switch / Network (LibreTap on the laptop, the switch between the PC and the "
                    "instrument), or tick Network, then Settings... > Start a program... and choose ");
         sb_str(&t, p->name); sb_putc(&t, '.');
-        if ((p->hints & M_TLS) || tls_port(net->rport))
-            sb_str(&t, " The connection is probably encrypted (TLS): a mirror shows who talks when and how much, not what is said.");
+        if (p->hints & M_TLS)
+            sb_str(&t, " The connection is probably encrypted (TLS): a mirror shows who talks when and how much, not what "
+                       "is said. The program has an SSL/TLS library loaded (see its modules below): with Network ticked, "
+                       "Tick also records what it says before encryption when that library is OpenSSL (a DLL, or "
+                       "OpenSSL 0.9.8-1.0.2 built into another DLL).");
+        else if (tls_port(net->rport))
+            sb_str(&t, " The connection is probably encrypted (TLS): a mirror shows who talks when and how much, not what "
+                       "is said. No SSL/TLS library was seen loaded; if OpenSSL is built into the program itself, Tick cannot show "
+                       "the connection decrypted.");
         add_rec(r, nr, 4, p, &t);
     } else if (best && best->kind == H_DEV) {
         start_rec(&t, p);

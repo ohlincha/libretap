@@ -7,7 +7,8 @@ software and records what happens there into a session folder that LibreTap open
   stored while the screen stands still, so an hour usually takes a few MB;
 - **what the vendor program does on its ports**: serial (COM) ports with their settings, network connections
   (TCP/UDP: who it talks to and every byte), USB/HID devices, and the devices of an instrument's own driver, such
-  as an interface card in the PC (transfers, reports, control requests, device I/O controls), with the time. The
+  as an interface card in the PC (transfers, reports, control requests, device I/O controls), with the time;
+  for a connection the program encrypts with OpenSSL (TLS), also what it says *before* encryption. The
   only choice is how the instrument is connected: tick **Serial**, **USB**, **Network** or **Interface card** in
   Tick's window. Tick then finds the program that uses that kind of port by itself and listens to it, and says in
   plain words what it found ("VENDOR.EXE opened COM1: 9600 baud, 8N1, hardware handshake (RTS/CTS)", "VENDOR.EXE
@@ -95,7 +96,9 @@ and press Record; (2) you do not: press **Find out...** and Tick tells you.
    - "VENDOR.EXE holds \Device\XYZ (driver xyz.sys, vendor): tick Interface card and press Record."
    - "VENDOR.EXE holds the USB device ... : tick USB, then Settings... > Start a program... and choose VENDOR.EXE."
    - "VENDOR.EXE talks TCP to 10.10.0.1:8443: use the mirroring switch / Network ..." (if the connection is
-     probably encrypted, TLS, it says so: a mirror then shows who talks when and how much, not what is said).
+     probably encrypted, TLS, it says so: a mirror then shows who talks when and how much, not what is said; if
+     the program has an SSL/TLS library loaded, it adds that Tick's Network records it decrypted when that
+     library is OpenSSL, see *TLS* below).
    - "CLIENT.EXE talks to SERVER.EXE on this PC (TCP port 5000): the instrument link is probably in SERVER.EXE."
    - "VENDOR.EXE loads a direct port I/O library: ... no call Tick can record."
    - nothing found: start the program, connect, and press Find out again while it works.
@@ -130,6 +133,36 @@ recording and the program; `Tick.exe C:\path\Vendor.lnk` (or a program; also wha
 dropped onto Tick.exe's icon) does the same as choosing it in *Start a program...*.
 
 The session format is described in [../docs/FORMAT.md](../docs/FORMAT.md).
+
+## TLS: encrypted connections, decrypted (Tick 0.9)
+
+Some instruments talk HTTPS (TLS) to their program, e.g. a handheld instrument (the vendor software, TLS 1.0 to
+10.10.0.1:8443). A mirroring switch then shows only who talks when and how much. When Tick listens to such a
+program with **Network** ticked (in practice: *Settings... > Start a program...*, or *Pick window*), it records
+each TLS connection twice: as before, the encrypted bytes on the socket (source `net`), and what the program
+writes into and reads out of OpenSSL, before encryption and after decryption (source `tls`, *TLS decrypted*,
+connections `t1`, `t2`, ... with the socket's addresses). The window then says "VENDOR.EXE talks TLS to
+10.10.0.1:8443 (recorded decrypted)" and counts the decrypted bytes separately. It works for:
+
+- **OpenSSL DLLs**: `ssleay32.dll`/`libssl32.dll` (OpenSSL 0.9.8-1.0.2), `libssl-1_1*.dll`, `libssl-3*.dll`, or
+  any DLL exporting `SSL_read`, `SSL_write` and `SSL_get_fd`. Tick patches the program's imports of `SSL_read`,
+  `SSL_write`, `SSL_read_ex`, `SSL_write_ex`, `SSL_connect`, `SSL_do_handshake` and `SSL_free` (and
+  `GetProcAddress` for them), like the Winsock ones.
+- **OpenSSL 0.9.8-1.0.2 built into another DLL**, as in the vendor software, whose `VENDOR.DLL` carries OpenSSL 1.0.1j and
+  exports none of it. Its `SSL_read`/`SSL_write`/`SSL_connect`/`SSL_free` call through OpenSSL's protocol tables
+  (`SSL_METHOD`: a version 0x0300-0x0303 followed by 28 pointers, all into the DLL's code except one into its
+  data). In a DLL that contains "TLSv1 part of OpenSSL" Tick looks for tables of exactly that shape and replaces their
+  read, write, connect and free pointers (one aligned pointer write each). Only DLLs with "ssl", "tls", "eay" or
+  "crypt" in their names, and programs or DLLs that use Winsock themselves with at most 8 MB of data, are searched
+  (reading every DLL would hold a big program like the vendor software up for minutes); Windows' own DLLs never. The session's first lines say what was
+  found ("TLS: OpenSSL built into VENDOR.DLL: 15 protocol tables found ...").
+
+Not covered: OpenSSL 1.1 or 3 built into a program (no exports, different tables), other TLS libraries (Windows'
+own Schannel as used by WinINet/WinHTTP/.NET, wolfSSL, mbed TLS, ...): their connections stay encrypted-only in
+the session. As everywhere, Tick only copies: the real function runs first and the program gets its result, data
+and error unchanged; the connection's keys are not read or stored. A handshake that never completes (for example
+because the program refuses the other side's certificate) is noted as a failed `open` when the program gives the
+connection up.
 
 ## Linux
 
@@ -232,6 +265,8 @@ options: --gui  --dir DIR  --interval MS  --full-every N  --no-screen  --no-titl
   them, right after `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtRemoveIoCompletion(Ex)` return, and
   by a 1 ms poller otherwise. When attaching, a separate thread looks for serial ports the program opened before.
   The first status line of a session says what was hooked ("system-call hooks on (9 ntdll stubs)").
+  TLS: see *TLS* above (`hook/tickhook.c`, section "TLS"); a per-thread depth counter makes calls nested inside
+  another OpenSSL call (an export calling through a protocol table, SSLv23 handing over to TLS 1.x) count once.
   Each hook calls the real function first and keeps its result and
   error code; it then puts a record into a 1 MB lock-free ring in shared memory (`src/ring.c`) and never waits:
   if the ring is full the record is dropped and counted. Tick reads the ring every 25 ms. When Tick stops or
@@ -281,6 +316,7 @@ WINE=/path/to/wine tests/wine-test64.sh win7 /tmp/tickwine    # 64-bit program, 
 WINE=/path/to/wine tests/wine-test-netusb.sh win7 /tmp/tickwine  # network + device listener, 32 and 64 bit
 WINE=/path/to/wine tests/wine-test-programs.sh win7 /tmp/tickwine  # Settings > Start a program: list, shortcut, restart, Pick window
 WINE=/path/to/wine tests/wine-test-survey.sh win7 /tmp/tickwine    # Find out: serial, card, TCP, pipe, short connections
+TICK_TEST_OPENSSL_DIR=/private/openssl WINE=/path/to/wine tests/wine-test-tls.sh win7 /tmp/tickwine  # TLS decrypted
 tests/linux-test-programs.sh /tmp/ticklinux                     # the same for Linux (window and terminal)
 make test-usb     # USB decoding without hardware (native)
 ```
@@ -290,6 +326,22 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+Tick 0.9.0 (2026-12-02), *TLS decrypted*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-tls.sh`) a 32-bit
+test program talking TLS to a local server through OpenSSL 1.0.1e DLLs (`ssleay32.dll`/`libeay32.dll`, the copy
+the vendor software ships; not in this repository, `TICK_TEST_OPENSSL_DIR`), three ways: through its import table, through
+`GetProcAddress`, and through the protocol tables only (as for OpenSSL built into a vendor DLL; test setting
+`TICK_TEST_SSL=static`). All three: the plaintext both ways in order and exactly once (three short lines each
+way and a 20 kB message), as `t1` with the socket's addresses, open first and close last, the encrypted bytes
+in `net` too, and the test program finished normally. The serial and network tests still pass. Real Windows 10
+(VirtualBox) with the vendor software started from Tick: the session says "OpenSSL DLL SSLEAY32.dll found" and "OpenSSL
+built into VENDOR.DLL: 15 protocol tables found", and the vendor software ran normally. A first version searched every DLL the vendor software
+loads for OpenSSL and held the vendor software up for minutes while some 500 MB came in from disk; only DLLs with "ssl", "tls",
+"eay" or "crypt" in their names and Winsock users with at most 8 MB of data are searched now.
+**Not tested:** decrypted traffic from the vendor software itself (without the instrument licence the vendor software refuses to connect, "Unknown
+Device", before sending anything, so no TLS connection could be made in the VM), a real instrument, OpenSSL 1.1/3 DLLs,
+64-bit programs, a handshake that fails (recorded as a failed `open` when the program frees the connection),
+Windows XP/2000.
 
 Tick 0.8.1 (2026-11-30), *Find out*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-survey.sh`) through
 TickHelper64.exe and through the 32-bit worker: a program on COM1, one on a device (Wine's null device as a test

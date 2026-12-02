@@ -590,7 +590,8 @@ int finder_start(int kinds)
         if (kinds & FIND_USB)
             sb_str(&b, "USB: finding the program by itself is not built yet. Use Settings, \"Start a program\".");
         if ((kinds & FIND_NET) && !(kinds & FIND_USB))
-            sb_str(&b, "Network: use a mirroring switch with LibreTap (or Settings, \"Start a program\").");
+            sb_str(&b, "Network: use a mirroring switch with LibreTap, or Settings, \"Start a program\" (Tick then "
+                       "records its connections, and TLS decrypted where the program uses OpenSSL).");
         set_status(g, b.p ? b.p : "");
         sb_free(&b);
         return 0;

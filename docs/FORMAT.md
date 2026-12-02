@@ -70,7 +70,7 @@ Source kinds:
 | `camera` | LibreTap | stills of the instrument PC's screen |
 | `screen` | Tick | screenshots (full frames and changed regions) |
 | `api-serial` | Tick | calls the vendor program makes on a COM port |
-| `api-net` | Tick | socket calls (send/recv/connect) |
+| `api-net` | Tick | socket calls (send/recv/connect); with `"tls": true`, decrypted TLS (SSL_read/SSL_write) |
 | `api-usb` | Tick | DeviceIoControl/ReadFile/WriteFile on non-COM device handles |
 | `api-file` | Tick | files the vendor program opens, reads and writes (names, sizes; contents optional) |
 | `input` | Tick | mouse clicks, key presses (key names only, never typed text), active window title |
@@ -214,6 +214,16 @@ Tick session details (Tick 0.2; `recorder` is `"Tick 0.2.0"`, or `"TickEyes 0.4.
   out, `pending: true` for overlapped sends still in progress; for UDP `remote` is the datagram's peer), `close`.
   Example: `{"t":…,"kind":"data","src":"net","conn":"n1","proto":"tcp","local":"127.0.0.1:2920","remote":
   "127.0.0.1:5800","dir":"out","hex":"2a49444e3f0d","call":"send","n":6}`.
+- TLS, decrypted (Tick 0.9, part of Network): when the program encrypts through OpenSSL (an OpenSSL DLL such as
+  `ssleay32.dll`/`libssl-*.dll`, or OpenSSL 0.9.8/1.0.x built into a vendor DLL), Tick also records what goes in and
+  out *before* encryption. One more source `tls` per program, `kind` `api-net` with `"tls": true` and label
+  `TLS decrypted (PROGRAM)`, with the same events as `net`: `conn` is one id per TLS connection (`t1`, `t2`, ...),
+  `local`/`remote` are the addresses of its socket (when Tick could tell which socket that is), `call` is
+  `SSL_write`/`SSL_read` for `data`, `SSL_connect` for `open` (written when the handshake completed or at the first
+  data; `ok: false` when the connection was given up before its handshake completed, e.g. a refused certificate) and
+  `SSL_free` for `close`. The same bytes, encrypted, are in `net` as usual (a different `conn`).
+  Example: `{"t":…,"kind":"data","src":"tls","conn":"t1","proto":"tcp","local":"10.10.0.2:49230","remote":
+  "10.10.0.1:8443","dir":"out","hex":"504f5354202f736f61702f…","call":"SSL_write","n":1187}`.
 - USB and other devices (Tick 0.4, `api-usb`): one source per device handle path, with `device` (the path); ids like
   `usb-vid_0403-pid_6001` (Windows `\\?\usb#vid_…&pid_…#…`), `hid-vid_046d-pid_c52b-mi_02`, `dev-<driver name>`
   (Windows `\\.\Name` vendor drivers), `usb-001-004` (Linux `/dev/bus/usb/001/004`), `hidraw0`, `usbtmc0`.

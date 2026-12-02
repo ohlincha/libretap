@@ -95,6 +95,13 @@ static void set_status(void)
         sb_u32(&b, bytes_in + rc.net_in + rc.usb_in);
         sb_str(&b, " received");
         if (rc.dev_calls) { sb_str(&b, ", "); sb_u32(&b, rc.dev_calls); sb_str(&b, " card calls"); }
+        if (rc.tls_out || rc.tls_in) {
+            sb_str(&b, "; TLS decrypted: ");
+            sb_u32(&b, rc.tls_out);
+            sb_str(&b, " sent, ");
+            sb_u32(&b, rc.tls_in);
+            sb_str(&b, " received");
+        }
         if (!session_active()) sb_str(&b, " - paused, not recording");
     } else if (prog_name[0]) {
         sb_str(&b, prog_name);

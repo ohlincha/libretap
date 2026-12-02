@@ -33,25 +33,33 @@ void recev_addr(sbuf *b, const u8 *sa)
 
 static int addr_known(const u8 *sa) { return sa[0] || sa[1]; }
 
+/* TLS plaintext records (port "t<N>", Tick 0.9) go to their own source "tls" */
+static int is_tls(const ring_rec *r) { return r->port[0] == 't'; }
+
 static void net_fields(sbuf *b, const ring_rec *r, const tick_net *ni)
 {
-    sb_str(b, ",\"src\":\"net\",\"conn\":\"");
+    sb_str(b, is_tls(r) ? ",\"src\":\"tls\",\"conn\":\"" : ",\"src\":\"net\",\"conn\":\"");
     sb_str(b, r->port);
     sb_str(b, ni->proto == 17 ? "\",\"proto\":\"udp\"" : "\",\"proto\":\"tcp\"");
     if (addr_known(ni->local)) { sb_str(b, ",\"local\":\""); recev_addr(b, ni->local); sb_putc(b, '"'); }
     if (addr_known(ni->remote)) { sb_str(b, ",\"remote\":\""); recev_addr(b, ni->remote); sb_putc(b, '"'); }
 }
 
-static void ensure_net_source(const char *prog)
+static void ensure_net_source(const char *prog, int tls)
 {
     sbuf b;
-    if (session_has_source("net")) return;
-    sb_init(&b, 200);
-    sb_str(&b, "{\"id\": \"net\", \"kind\": \"api-net\", \"label\": ");
+    const char *id = tls ? "tls" : "net";
+    if (session_has_source(id)) return;
+    sb_init(&b, 300);
+    sb_str(&b, "{\"id\": \"");
+    sb_str(&b, id);
+    sb_str(&b, "\", \"kind\": \"api-net\", ");
+    if (tls) sb_str(&b, "\"tls\": true, ");
+    sb_str(&b, "\"label\": ");
     {
         sbuf l;
         sb_init(&l, 100);
-        sb_str(&l, "Network (");
+        sb_str(&l, tls ? "TLS decrypted (" : "Network (");
         sb_str(&l, prog);
         sb_putc(&l, ')');
         sb_jsonz(&b, l.p);
@@ -60,7 +68,7 @@ static void ensure_net_source(const char *prog)
     sb_str(&b, ", \"process\": ");
     sb_jsonz(&b, prog);
     sb_putc(&b, '}');
-    session_add_source("net", b.p);
+    session_add_source(id, b.p);
     sb_free(&b);
 }
 
@@ -71,7 +79,7 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
     u32 n = r->dlen >= sizeof(tick_net) ? r->dlen - (u32)sizeof(tick_net) : 0;
     sbuf b;
     if (r->type < REC_NET_OPEN || r->type > REC_NET_CLOSE || r->dlen < sizeof(tick_net)) return 0;
-    ensure_net_source(prog);
+    ensure_net_source(prog, is_tls(r));
     sb_init(&b, 256 + n * 2);
     if (r->type == REC_NET_OPEN) {
         ev_begin(&b, t, "open");
@@ -79,13 +87,15 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
         sb_str(&b, ",\"call\":\""); sb_str(&b, ring_call_name(r->c, posix)); sb_putc(&b, '"');
         sb_str(&b, r->a ? ",\"ok\":true" : ",\"ok\":false");
         if (r->b) { sb_str(&b, ",\"error\":"); sb_u32(&b, r->b); }
-        if (r->a && c) {    /* plain words for the window */
+        if (c && (r->a || is_tls(r))) {    /* plain words for the window */
             sbuf w;
             sb_init(&w, 200);
             sb_str(&w, prog);
-            sb_str(&w, r->c == CALL_ACCEPT ? " accepted a connection from " : " connected to ");
+            if (is_tls(r)) sb_str(&w, r->a ? " talks TLS to " : ": a TLS handshake with ");
+            else sb_str(&w, r->c == CALL_ACCEPT ? " accepted a connection from " : " connected to ");
             if (addr_known(ni->remote)) recev_addr(&w, ni->remote); else sb_str(&w, "?");
-            sb_str(&w, ni->proto == 17 ? " (UDP)" : " (TCP)");
+            if (is_tls(r)) sb_str(&w, r->a ? " (recorded decrypted)" : " did not complete (certificate refused?)");
+            else sb_str(&w, ni->proto == 17 ? " (UDP)" : " (TCP)");
             copy_str(c->found, w.p ? w.p : "", sizeof c->found);
             sb_free(&w);
         }
@@ -104,7 +114,8 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
             if (r->b == 0xffffffffu) sb_str(&b, ",\"pending\":true");
             else if (r->b != n && r->a == n) { sb_str(&b, ",\"sent\":"); sb_u32(&b, r->b); }
         } else { sb_str(&b, ",\"req\":"); sb_u32(&b, r->a); }
-        if (c) { if (out) c->net_out += n; else c->net_in += n; }
+        if (c && is_tls(r)) { if (out) c->tls_out += n; else c->tls_in += n; }
+        else if (c) { if (out) c->net_out += n; else c->net_in += n; }
         if (c && !c->found[0] && addr_known(ni->remote)) {     /* UDP without connect */
             sbuf w;
             sb_init(&w, 200);

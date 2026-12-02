@@ -52,7 +52,7 @@ enum {
     REC_ERROR,          /* payload: UTF-8 text */
     REC_TERMIOS,        /* Linux: a = ok, c = call (1 tcsetattr, 2 ioctl TCSETS*); payload: tick_termios */
     REC_MODEM,          /* Linux: a = op (1 set, 2 bits on, 3 bits off), b = TIOCM_* bits, c = ok */
-    REC_NET_OPEN,       /* a = ok, b = error, c = call; payload: tick_net */
+    REC_NET_OPEN,       /* a = ok, b = error, c = call; payload: tick_net (port "n<N>" a socket, "t<N>" TLS) */
     REC_NET_SEND,       /* a = bytes asked to send, b = bytes sent (~0 pending), c = call; payload: tick_net + data */
     REC_NET_RECV,       /* a = bytes asked for, c = call; payload: tick_net + data */
     REC_NET_CLOSE,      /* c = call; payload: tick_net */
@@ -81,7 +81,9 @@ enum {
     CALL_CONNECT = 9, CALL_SEND, CALL_RECV, CALL_SENDTO, CALL_RECVFROM, CALL_WSASEND, CALL_WSARECV, CALL_WSASENDTO,
     CALL_WSARECVFROM, CALL_WSAGETOVERLAPPED, CALL_SENDMSG, CALL_RECVMSG, CALL_ACCEPT, CALL_CLOSESOCKET,
     CALL_WINUSB_CONTROL = 30, CALL_WINUSB_READ, CALL_WINUSB_WRITE, CALL_HID_GETFEATURE, CALL_HID_SETFEATURE,
-    CALL_HID_GETINPUT, CALL_HID_SETOUTPUT, CALL_USBFS_CONTROL, CALL_USBFS_BULK, CALL_USBFS_SUBMIT, CALL_USBFS_REAP
+    CALL_HID_GETINPUT, CALL_HID_SETOUTPUT, CALL_USBFS_CONTROL, CALL_USBFS_BULK, CALL_USBFS_SUBMIT, CALL_USBFS_REAP,
+    /* TLS plaintext (Tick 0.9): network records whose port is "t<N>" (one per OpenSSL connection) */
+    CALL_SSL_READ = 50, CALL_SSL_WRITE, CALL_SSL_CONNECT, CALL_SSL_FREE
 };
 const char *ring_call_name(u32 call, int posix);
 

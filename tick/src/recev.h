@@ -6,6 +6,7 @@
 
 typedef struct {
     u32 net_in, net_out, usb_in, usb_out;
+    u32 tls_in, tls_out;    /* decrypted TLS bytes (also sent/received as net_* in encrypted form) */
     u32 dev_calls;          /* interface-card calls (DeviceIoControl) */
     char found[400];        /* plain words: "VENDOR.EXE connected to 192.168.0.20:5000 (TCP)" */
 } recev_counts;

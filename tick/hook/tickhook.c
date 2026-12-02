@@ -561,6 +561,9 @@ static GETSOCKOPT_ o_getsockopt;
 static struct { volatile SOCKET s; char port[8]; tick_net info; } st[MAXS];
 static struct { volatile SOCKET s; } nonet[16];
 static volatile LONG net_counter;
+/* the socket each thread used last (a hint for TLS connections whose socket OpenSSL does not know) */
+#define NLAST 64
+static struct { volatile DWORD tid; volatile int e; } last_sock[NLAST];
 
 static int inet_family(int f) { return f == 2 || f == 23; }     /* AF_INET, AF_INET6 */
 
@@ -624,6 +627,8 @@ static void net_emit(u16 type, int e, u32 call, u32 a, u32 b, const struct socka
 {
     tick_net ni = st[e].info;
     if (peer) copy_addr(ni.remote, peer, peerlen);
+    last_sock[GetCurrentThreadId() % NLAST].tid = GetCurrentThreadId();
+    last_sock[GetCurrentThreadId() % NLAST].e = e;
     emit(type, (HANDLE)(UINT_PTR)st[e].s, st[e].port, a, b, call, &ni, sizeof ni, data, n);
 }
 
@@ -833,6 +838,475 @@ static int WINAPI hk_closesocket(SOCKET s)
     for (i = 0; i < 16; i++) if (nonet[i].s == s) nonet[i].s = 0;
     SetLastError(err);
     return r;
+}
+
+/* ---------------- TLS: OpenSSL, what the program says before encryption ----------------
+ * Part of Network (left out with it).  Read-only like every hook here: the real function runs first and its
+ * result, data and error are passed back unchanged; the hook only copies the bytes it returned or was given.
+ * Two ways in:
+ * 1. An OpenSSL DLL (ssleay32.dll / libssl32.dll for 0.9.8-1.0.2, libssl-1_1*.dll, libssl-3*.dll: any module
+ *    exporting SSL_read, SSL_write and SSL_get_fd): the program's imports of SSL_read, SSL_write, SSL_read_ex,
+ *    SSL_write_ex, SSL_connect, SSL_do_handshake and SSL_free are patched like the Winsock ones.
+ * 2. OpenSSL 0.9.8/1.0.x compiled into a module (vendor software 7.8: VENDOR.DLL carries OpenSSL 1.0.1j and exports
+ *    none of it): SSL_read/SSL_write/SSL_connect/SSL_free call through the protocol tables (SSL_METHOD: int
+ *    version 0x0300-0x0303, then 28 pointers, all into the module's code except the 25th, which points to
+ *    data).  In a module that contains "TLSv1 part of OpenSSL" Tick looks for tables of exactly that shape in the
+ *    read-only data and replaces their read, write, connect and free pointers (one aligned pointer write
+ *    each).  Calls nested inside an outer one (SSL_read export -> table, SSLv23 -> TLS table) are recorded once.
+ * Each connection (SSL object) is "t1", "t2", ...; its addresses come from its socket (SSL_get_fd, or a 1.0.x
+ * socket BIO), else from the socket the same thread used last.  Records: REC_NET_* with CALL_SSL_*. */
+
+typedef int (__cdecl *SSLRW_)(void *, void *, int);
+typedef int (__cdecl *SSLRWEX_)(void *, void *, size_t, size_t *);
+typedef int (__cdecl *SSL1_)(void *);
+typedef void (__cdecl *SSLFREE_)(void *);
+
+#define MAXT 64
+static struct { void *volatile ssl; char port[8]; tick_net info; u8 tried, opened, known; } tt[MAXT];
+static volatile LONG tls_counter;
+static DWORD ssl_depth = TLS_OUT_OF_INDEXES;
+static int ssl_static_only;         /* test setting TICK_TEST_SSL=static: leave the DLL exports alone */
+
+static int ssl_enter(void)          /* 1 for the outermost OpenSSL call on this thread */
+{
+    UINT_PTR d;
+    if (ssl_depth == TLS_OUT_OF_INDEXES) return 0;
+    d = (UINT_PTR)TlsGetValue(ssl_depth);
+    TlsSetValue(ssl_depth, (LPVOID)(d + 1));
+    return d == 0;
+}
+
+static void ssl_leave(void)
+{
+    if (ssl_depth != TLS_OUT_OF_INDEXES) TlsSetValue(ssl_depth, (LPVOID)((UINT_PTR)TlsGetValue(ssl_depth) - 1));
+}
+
+/* the socket OpenSSL reads from */
+static SOCKET ssl_socket(void *ssl, SSL1_ get_fd)
+{
+    u8 *p, *bio, *meth;
+    int type;
+    if (get_fd) {
+        int fd = get_fd(ssl);
+        return fd < 0 ? INVALID_SOCKET : (SOCKET)(UINT_PTR)(u32)fd;
+    }
+    /* OpenSSL 0.9.8/1.0.x: struct ssl_st { int version, type; SSL_METHOD *method; BIO *rbio; ... };
+     * struct bio_st { BIO_METHOD *method; long (*callback)(); char *cb_arg; int init, shutdown, flags,
+     * retry_reason, num; ... }; BIO_METHOD starts with int type */
+    p = (u8 *)ssl + 8 + sizeof(void *);
+    if (IsBadReadPtr(p, sizeof(void *))) return INVALID_SOCKET;
+    bio = *(u8 **)p;
+    if (!bio || IsBadReadPtr(bio, 3 * sizeof(void *) + 5 * 4)) return INVALID_SOCKET;
+    meth = *(u8 **)bio;
+    if (!meth || IsBadReadPtr(meth, 4)) return INVALID_SOCKET;
+    type = *(int *)meth;
+    if (type != 0x0505 && type != 0x050c) return INVALID_SOCKET;   /* BIO_TYPE_SOCKET, BIO_TYPE_CONNECT */
+    return (SOCKET)(UINT_PTR)(u32)*(int *)(bio + 3 * sizeof(void *) + 4 * 4);
+}
+
+static void ssl_addresses(void *ssl, SSL1_ get_fd, tick_net *ni, u8 *known)
+{
+    SOCKET s = ssl_socket(ssl, get_fd);
+    DWORD tid = GetCurrentThreadId();
+    int k;
+    if (s != INVALID_SOCKET && (k = sock_entry(s, 0, 0)) >= 0) { *ni = st[k].info; *known = 1; return; }
+    k = last_sock[tid % NLAST].e;
+    if (last_sock[tid % NLAST].tid == tid && k >= 0 && k < MAXS && st[k].s) { *ni = st[k].info; *known = 2; }
+}
+
+static int ssl_entry(void *ssl, SSL1_ get_fd)
+{
+    tick_net ni;
+    u8 known = 0;
+    int i, e = -1;
+    for (i = 0; i < MAXT; i++)
+        if (tt[i].ssl == ssl) {
+            if (!tt[i].known) ssl_addresses(ssl, get_fd, &tt[i].info, &tt[i].known);
+            return i;
+        }
+    memset(&ni, 0, sizeof ni);
+    ni.proto = 6;
+    ssl_addresses(ssl, get_fd, &ni, &known);
+    lock();
+    for (i = 0; i < MAXT; i++)
+        if (!tt[i].ssl) {
+            u32 n = (u32)__sync_add_and_fetch(&tls_counter, 1), k = 0, j = 1;
+            char d[8];
+            do { d[k++] = (char)('0' + n % 10); n /= 10; } while (n && k < 6);
+            tt[i].port[0] = 't';
+            while (k) tt[i].port[j++] = d[--k];
+            tt[i].port[j] = 0;
+            tt[i].info = ni;
+            tt[i].known = known;
+            tt[i].tried = tt[i].opened = 0;
+            __sync_synchronize();
+            tt[i].ssl = ssl;
+            e = i;
+            break;
+        }
+    unlock();
+    return e;
+}
+
+static void ssl_emit(u16 type, int e, u32 call, u32 a, u32 b, const void *data, u32 n)
+{
+    emit(type, (HANDLE)tt[e].ssl, tt[e].port, a, b, call, &tt[e].info, sizeof(tick_net), data, n);
+}
+
+static void ssl_opened(int e)
+{
+    if (tt[e].opened) return;
+    tt[e].opened = 1;
+    ssl_emit(REC_NET_OPEN, e, CALL_SSL_CONNECT, 1, 0, 0, 0);
+}
+
+static int tls_on(void) { return R && R->active && !left_out(KIND_NET); }
+
+static void ssl_data(void *ssl, SSL1_ get_fd, int out, u32 call, u32 asked, const void *buf, u32 n)
+{
+    int e;
+    if (!buf || !n || IsBadReadPtr(buf, n) || (e = ssl_entry(ssl, get_fd)) < 0) return;
+    ssl_opened(e);
+    ssl_emit(out ? REC_NET_SEND : REC_NET_RECV, e, call, out ? n : asked, n, buf, n);
+}
+
+static int ssl_rw(SSLRW_ real, void *ssl, void *buf, int n, int out, SSL1_ get_fd, u32 call)
+{
+    int outer = ssl_enter();
+    int r = real(ssl, buf, n);
+    DWORD err = GetLastError();
+    ssl_leave();
+    if (outer && r > 0 && tls_on()) ssl_data(ssl, get_fd, out, call, (u32)n, buf, (u32)r);
+    SetLastError(err);
+    return r;
+}
+
+static int ssl_rwex(SSLRWEX_ real, void *ssl, void *buf, size_t n, size_t *done, int out, SSL1_ get_fd, u32 call)
+{
+    int outer = ssl_enter();
+    int r = real(ssl, buf, n, done);
+    DWORD err = GetLastError();
+    ssl_leave();
+    if (outer && r == 1 && done && !IsBadReadPtr(done, sizeof *done) && *done && tls_on())
+        ssl_data(ssl, get_fd, out, call, (u32)n, buf, (u32)*done);
+    SetLastError(err);
+    return r;
+}
+
+/* SSL_connect / SSL_do_handshake: note that a handshake was tried, and when it completed */
+static int ssl_hs(SSL1_ real, void *ssl, SSL1_ get_fd)
+{
+    int r = real(ssl), e;
+    DWORD err = GetLastError();
+    if (tls_on() && (e = ssl_entry(ssl, get_fd)) >= 0) {
+        tt[e].tried = 1;
+        if (r == 1) ssl_opened(e);
+    }
+    SetLastError(err);
+    return r;
+}
+
+/* SSL_free: the connection ends (recorded before the object is gone) */
+static void ssl_free_hook(SSLFREE_ real, void *ssl)
+{
+    int outer = ssl_enter(), e;
+    DWORD err = GetLastError();
+    if (outer && ssl && R) {
+        for (e = 0; e < MAXT; e++) if (tt[e].ssl == ssl) break;
+        if (e < MAXT) {
+            if (R->active && !left_out(KIND_NET)) {
+                if (tt[e].opened) ssl_emit(REC_NET_CLOSE, e, CALL_SSL_FREE, 0, 0, 0, 0);
+                else if (tt[e].tried) ssl_emit(REC_NET_OPEN, e, CALL_SSL_CONNECT, 0, 0, 0, 0);  /* never completed */
+            }
+            lock();
+            tt[e].ssl = 0;
+            unlock();
+        }
+    }
+    SetLastError(err);
+    real(ssl);
+    ssl_leave();
+}
+
+/* ---- way 1: OpenSSL DLLs, by their exports ---- */
+
+#define NSSL 4
+static struct { HMODULE m; SSLRW_ read, write; SSLRWEX_ read_ex, write_ex; SSL1_ connect, handshake, get_fd; SSLFREE_ free; } ss[NSSL];
+static const char *const ssl_names[7] = {"SSL_read", "SSL_write", "SSL_read_ex", "SSL_write_ex", "SSL_connect",
+                                         "SSL_do_handshake", "SSL_free"};
+
+#define SSL_HOOKS(k) \
+static int __cdecl hk_SSL_read_##k(void *s, void *b, int n) { return ssl_rw(ss[k].read, s, b, n, 0, ss[k].get_fd, CALL_SSL_READ); } \
+static int __cdecl hk_SSL_write_##k(void *s, void *b, int n) { return ssl_rw(ss[k].write, s, b, n, 1, ss[k].get_fd, CALL_SSL_WRITE); } \
+static int __cdecl hk_SSL_read_ex_##k(void *s, void *b, size_t n, size_t *d) \
+    { return ssl_rwex(ss[k].read_ex, s, b, n, d, 0, ss[k].get_fd, CALL_SSL_READ); } \
+static int __cdecl hk_SSL_write_ex_##k(void *s, void *b, size_t n, size_t *d) \
+    { return ssl_rwex(ss[k].write_ex, s, b, n, d, 1, ss[k].get_fd, CALL_SSL_WRITE); } \
+static int __cdecl hk_SSL_connect_##k(void *s) { return ssl_hs(ss[k].connect, s, ss[k].get_fd); } \
+static int __cdecl hk_SSL_do_handshake_##k(void *s) { return ssl_hs(ss[k].handshake, s, ss[k].get_fd); } \
+static void __cdecl hk_SSL_free_##k(void *s) { ssl_free_hook(ss[k].free, s); }
+SSL_HOOKS(0)
+SSL_HOOKS(1)
+SSL_HOOKS(2)
+SSL_HOOKS(3)
+
+#define SSL_ROW(k) \
+    {(void **)&ss[k].read, (void *)hk_SSL_read_##k}, {(void **)&ss[k].write, (void *)hk_SSL_write_##k}, \
+    {(void **)&ss[k].read_ex, (void *)hk_SSL_read_ex_##k}, {(void **)&ss[k].write_ex, (void *)hk_SSL_write_ex_##k}, \
+    {(void **)&ss[k].connect, (void *)hk_SSL_connect_##k}, {(void **)&ss[k].handshake, (void *)hk_SSL_do_handshake_##k}, \
+    {(void **)&ss[k].free, (void *)hk_SSL_free_##k},
+static struct { void **orig; void *hook; } sslh[] = { SSL_ROW(0) SSL_ROW(1) SSL_ROW(2) SSL_ROW(3) };
+#define NSSLH (sizeof sslh / sizeof sslh[0])
+
+static void mod_text(const char *what, const char *name, const char *rest)
+{
+    sbuf b;
+    sb_init(&b, 300);
+    sb_str(&b, what);
+    sb_str(&b, name);
+    sb_str(&b, rest);
+    if (b.p) emit_text(REC_TEXT, b.p);
+    sb_free(&b);
+}
+
+static void ssl_dll(HMODULE m, const char *name)
+{
+    int k, i;
+    FARPROC f[7];
+    if (ssl_static_only || !GetProcAddress(m, "SSL_read") || !GetProcAddress(m, "SSL_write") ||
+        !GetProcAddress(m, "SSL_get_fd"))
+        return;
+    for (k = 0; k < NSSL; k++) if (ss[k].m == m) return;
+    for (k = 0; k < NSSL && ss[k].m; k++) ;
+    if (k == NSSL) { mod_text("TLS: one OpenSSL DLL too many, not listened to: ", name, ""); return; }
+    for (i = 0; i < 7; i++) f[i] = GetProcAddress(m, ssl_names[i]);
+    ss[k].get_fd = (SSL1_)(void *)GetProcAddress(m, "SSL_get_fd");
+    ss[k].read = (SSLRW_)(void *)f[0];
+    ss[k].write = (SSLRW_)(void *)f[1];
+    ss[k].read_ex = (SSLRWEX_)(void *)f[2];
+    ss[k].write_ex = (SSLRWEX_)(void *)f[3];
+    ss[k].connect = (SSL1_)(void *)f[4];
+    ss[k].handshake = (SSL1_)(void *)f[5];
+    ss[k].free = (SSLFREE_)(void *)f[6];
+    __sync_synchronize();
+    ss[k].m = m;
+    mod_text("TLS: OpenSSL DLL ", name, " found: the program's SSL_read/SSL_write calls are recorded "
+                                       "(decrypted) as connections t1, t2, ...");
+}
+
+/* ---- way 2: OpenSSL 0.9.8/1.0.x inside a module, through its SSL_METHOD tables ---- */
+
+#define NMT 6       /* distinct functions per kind (OpenSSL 1.0.1 has two: ssl3_* and ssl23_*) */
+static void *mt_orig[4][NMT];       /* [0] ssl_read, [1] ssl_write, [2] ssl_connect, [3] ssl_free */
+
+#define MT_HOOKS(k) \
+static int __cdecl mt_read_##k(void *s, void *b, int n) { return ssl_rw((SSLRW_)mt_orig[0][k], s, b, n, 0, 0, CALL_SSL_READ); } \
+static int __cdecl mt_write_##k(void *s, void *b, int n) { return ssl_rw((SSLRW_)mt_orig[1][k], s, b, n, 1, 0, CALL_SSL_WRITE); } \
+static int __cdecl mt_connect_##k(void *s) { return ssl_hs((SSL1_)mt_orig[2][k], s, 0); } \
+static void __cdecl mt_free_##k(void *s) { ssl_free_hook((SSLFREE_)mt_orig[3][k], s); }
+MT_HOOKS(0)
+MT_HOOKS(1)
+MT_HOOKS(2)
+MT_HOOKS(3)
+MT_HOOKS(4)
+MT_HOOKS(5)
+static void *const mt_hook[4][NMT] = {
+    {(void *)mt_read_0, (void *)mt_read_1, (void *)mt_read_2, (void *)mt_read_3, (void *)mt_read_4, (void *)mt_read_5},
+    {(void *)mt_write_0, (void *)mt_write_1, (void *)mt_write_2, (void *)mt_write_3, (void *)mt_write_4, (void *)mt_write_5},
+    {(void *)mt_connect_0, (void *)mt_connect_1, (void *)mt_connect_2, (void *)mt_connect_3, (void *)mt_connect_4,
+     (void *)mt_connect_5},
+    {(void *)mt_free_0, (void *)mt_free_1, (void *)mt_free_2, (void *)mt_free_3, (void *)mt_free_4, (void *)mt_free_5}};
+
+static int mt_patch(UINT_PTR *slot, int kind)
+{
+    void *v = (void *)*slot;
+    DWORD old;
+    int k;
+    for (k = 0; k < NMT; k++) if (mt_hook[kind][k] == v) return 1;     /* done before */
+    for (k = 0; k < NMT && mt_orig[kind][k] != v; k++) ;
+    if (k == NMT) for (k = 0; k < NMT && mt_orig[kind][k]; k++) ;
+    if (k == NMT) return 0;
+    mt_orig[kind][k] = v;
+    __sync_synchronize();
+    if (!VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old) &&
+        !VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old))
+        return 0;
+    *(volatile UINT_PTR *)slot = (UINT_PTR)mt_hook[kind][k];   /* aligned: one write */
+    VirtualProtect(slot, sizeof *slot, old, &old);
+    return 1;
+}
+
+static IMAGE_SECTION_HEADER *section_of(u8 *base, IMAGE_NT_HEADERS *nt, UINT_PTR v)
+{
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+    u32 i, rva;
+    if (v < (UINT_PTR)base || v >= (UINT_PTR)base + nt->OptionalHeader.SizeOfImage) return 0;
+    rva = (u32)(v - (UINT_PTR)base);
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (rva >= sec[i].VirtualAddress && rva < sec[i].VirtualAddress + sec[i].Misc.VirtualSize) return &sec[i];
+    return 0;
+}
+
+#define SCN_DATA(s) (((s)->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) && !((s)->Characteristics & IMAGE_SCN_MEM_EXECUTE))
+
+static int is_method_table(u8 *base, IMAGE_NT_HEADERS *nt, const u8 *p)
+{
+    const UINT_PTR *f = (const UINT_PTR *)(p + sizeof(void *));
+    u32 ver = *(const u32 *)p, k;
+    if (ver < 0x300 || ver > 0x303) return 0;
+#ifdef _WIN64
+    if (*(const u32 *)(p + 4)) return 0;
+#endif
+    for (k = 0; k < 28; k++) {
+        IMAGE_SECTION_HEADER *s = section_of(base, nt, f[k]);
+        if (!s) return 0;
+        if (k == 24 ? !SCN_DATA(s) : !(s->Characteristics & IMAGE_SCN_MEM_EXECUTE)) return 0;  /* field 25: ssl3_enc */
+    }
+    return 1;
+}
+
+static int find_text(const u8 *p, u32 n, const char *t)
+{
+    u32 tl = (u32)strlen(t), i;
+    for (i = 0; i + tl <= n; i++) if (p[i] == (u8)t[0] && !memcmp(p + i, t, tl)) return 1;
+    return 0;
+}
+
+static void copy_text(char *d, const char *s, u32 cap)
+{
+    u32 i;
+    for (i = 0; i + 1 < cap && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+}
+
+static void ssl_tables(u8 *base, const char *name)
+{
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_SECTION_HEADER *sec;
+    u32 i, tables = 0, failed = 0;
+    int marker = 0;
+    if (IsBadReadPtr(dos, sizeof *dos) || dos->e_magic != IMAGE_DOS_SIGNATURE) return;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof *nt) || nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != MY_MACHINE) return;
+    sec = IMAGE_FIRST_SECTION(nt);
+    char want[32];
+    /* "TLSv1 part of OpenSSL " is in libssl, not libcrypto; put together here so that this DLL (and Tick.exe,
+     * which carries it) do not contain it */
+    copy_text(want, "TLSv1 part of ", sizeof want);
+    copy_text(want + 14, "OpenSSL ", sizeof want - 14);
+    for (i = 0; i < nt->FileHeader.NumberOfSections && !marker; i++) {
+        u8 *a = base + sec[i].VirtualAddress;
+        u32 n = sec[i].Misc.VirtualSize;
+        if (SCN_DATA(&sec[i]) && n && !IsBadReadPtr(a, n)) marker = find_text(a, n, want);
+    }
+    if (!marker) return;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++) {
+        u8 *a = base + sec[i].VirtualAddress, *p;
+        u32 n = sec[i].Misc.VirtualSize;
+        if (!SCN_DATA(&sec[i]) || n < 29 * sizeof(void *) || IsBadReadPtr(a, n)) continue;
+        for (p = a; p + 29 * sizeof(void *) <= a + n; p += sizeof(void *)) {
+            UINT_PTR *f = (UINT_PTR *)(p + sizeof(void *));
+            if (!is_method_table(base, nt, p)) continue;
+            tables++;
+            /* pointers 3 ssl_free, 5 ssl_connect, 6 ssl_read, 8 ssl_write (field 0 is the version) */
+            if (!mt_patch(&f[5], 0) || !mt_patch(&f[7], 1) || !mt_patch(&f[4], 2) || !mt_patch(&f[2], 3)) failed++;
+        }
+    }
+    if (tables) {
+        sbuf b;
+        sb_init(&b, 300);
+        sb_str(&b, "TLS: OpenSSL built into ");
+        sb_str(&b, name);
+        sb_str(&b, ": ");
+        sb_u32(&b, tables);
+        sb_str(&b, " protocol tables found, its SSL_read/SSL_write calls are recorded (decrypted)");
+        if (failed) { sb_str(&b, "; "); sb_u32(&b, failed); sb_str(&b, " tables could not be changed"); }
+        if (b.p) emit_text(REC_TEXT, b.p);
+        sb_free(&b);
+    } else mod_text("TLS: ", name, " contains OpenSSL, but no protocol table of a known version (0.9.8-1.0.2) was found: "
+                                  "its TLS traffic is recorded encrypted only");
+}
+
+/* Reading all of a module's data costs time (pages come in from disk; the vendor software loads some 200 DLLs, 500 MB), so
+ * only these are searched for OpenSSL inside: names with "ssl", "tls", "eay" or "crypt" in them (a vendor's
+ * VENDOR.DLL), and modules that use Winsock themselves with at most 8 MB of data (OpenSSL linked into the
+ * program or into its network DLL). */
+static int name_has(const char *n, const char *w)
+{
+    u32 i, k;
+    for (i = 0; n[i]; i++) {
+        for (k = 0; w[k] && n[i + k] && (n[i + k] | 32) == w[k]; k++) ;
+        if (!w[k]) return 1;
+    }
+    return 0;
+}
+
+static int ssl_candidate(u8 *base, const char *name)
+{
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nt;
+    IMAGE_IMPORT_DESCRIPTOR *d;
+    u32 rva;
+    if (name_has(name, "ssl") || name_has(name, "tls") || name_has(name, "eay") || name_has(name, "crypt")) return 1;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof *nt) || nt->OptionalHeader.SizeOfInitializedData > 8u << 20) return 0;
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    if (!rva || rva >= nt->OptionalHeader.SizeOfImage) return 0;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR *)(base + rva); !IsBadReadPtr(d, sizeof *d) && d->Name; d++) {
+        const char *dn = (const char *)base + d->Name;
+        if (d->Name < nt->OptionalHeader.SizeOfImage && !IsBadReadPtr(dn, 12) &&
+            (name_has(dn, "ws2_32") || name_has(dn, "wsock32")))
+            return 1;
+    }
+    return 0;
+}
+
+/* a module seen for the first time: an OpenSSL DLL, or OpenSSL inside it? (not Windows' own DLLs) */
+static char windir[MAX_PATH];
+static u32 windir_len;
+
+static void tls_module(u8 *base, const char *path, const char *name)
+{
+    u32 i;
+    if (left_out(KIND_NET)) return;
+    if (!windir_len) {
+        windir_len = GetWindowsDirectoryA(windir, sizeof windir);
+        if (windir_len >= sizeof windir) windir_len = 0;
+    }
+    if (windir_len) {
+        for (i = 0; i < windir_len; i++) {
+            char x = path[i], y = windir[i];
+            if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+            if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+            if (x != y) break;
+        }
+        if (i == windir_len && (path[i] == '\\' || path[i] == '/')) return;
+    }
+    ssl_dll((HMODULE)base, name);
+    if (ssl_candidate(base, name)) ssl_tables(base, name);
+}
+
+/* modules already looked at for TLS (base and link time; a module loaded again at the same place is not new) */
+#define MAXSEEN 512
+static struct { u8 *base; u32 stamp; } seen_mod[MAXSEEN];
+static u32 nseen_mod;
+
+static int first_look(u8 *base)
+{
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
+    IMAGE_NT_HEADERS *nt;
+    u32 i, stamp;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof *nt) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    stamp = nt->FileHeader.TimeDateStamp ^ nt->OptionalHeader.SizeOfImage;
+    for (i = 0; i < nseen_mod; i++) if (seen_mod[i].base == base && seen_mod[i].stamp == stamp) return 0;
+    if (nseen_mod == MAXSEEN) return 0;
+    seen_mod[nseen_mod].base = base;
+    seen_mod[nseen_mod].stamp = stamp;
+    nseen_mod++;
+    return 1;
 }
 
 /* ---------------- USB: HID and WinUSB ---------------- */
@@ -1760,14 +2234,25 @@ static struct { const char *dll; const char *name; void *hook; void **orig; } ho
 #define NSERIAL 15
 #define SKIP_HOOK(i) (nt_ok && (i) < NSERIAL)
 
+/* the hook for an original function's address, or 0 */
+static void *hook_for(UINT_PTR v)
+{
+    u32 i;
+    for (i = 0; i < NHOOKS; i++)
+        if (!SKIP_HOOK(i) && *hooks[i].orig && v == (UINT_PTR)*hooks[i].orig) return hooks[i].hook;
+    for (i = 0; i < NSSLH; i++)
+        if (*sslh[i].orig && v == (UINT_PTR)*sslh[i].orig) return sslh[i].hook;
+    return 0;
+}
+
 static FARPROC WINAPI hk_GetProcAddress(HMODULE m, LPCSTR name)
 {
     FARPROC r = o_GetProcAddress(m, name);
     DWORD err = GetLastError();
-    u32 i;
-    if (r && ready)
-        for (i = 0; i < NHOOKS; i++)
-            if (!SKIP_HOOK(i) && *hooks[i].orig && (void *)r == *hooks[i].orig) { r = (FARPROC)hooks[i].hook; break; }
+    if (r && ready) {
+        void *h = hook_for((UINT_PTR)r);
+        if (h) r = (FARPROC)h;
+    }
     SetLastError(err);
     return r;
 }
@@ -1802,20 +2287,17 @@ static void patch_module(u8 *base, u32 region)
         UINT_PTR *slot;
         if (!d->FirstThunk || d->FirstThunk >= nt->OptionalHeader.SizeOfImage) continue;
         for (slot = (UINT_PTR *)(base + d->FirstThunk); !IsBadReadPtr(slot, sizeof *slot) && *slot; slot++) {
-            u32 i;
-            for (i = 0; i < NHOOKS; i++) {
-                if (!SKIP_HOOK(i) && *hooks[i].orig && *slot == (UINT_PTR)*hooks[i].orig) {
-                    DWORD old;
-                    if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
-                        *slot = (UINT_PTR)hooks[i].hook;
-                        VirtualProtect(slot, sizeof *slot, old, &old);
-                        __sync_fetch_and_add(&patched_slots, 1);
-                    } else if (VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) {
-                        *slot = (UINT_PTR)hooks[i].hook;
-                        VirtualProtect(slot, sizeof *slot, old, &old);
-                        __sync_fetch_and_add(&patched_slots, 1);
-                    }
-                    break;
+            void *h = hook_for(*slot);
+            if (h) {
+                DWORD old;
+                if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
+                    *slot = (UINT_PTR)h;
+                    VirtualProtect(slot, sizeof *slot, old, &old);
+                    __sync_fetch_and_add(&patched_slots, 1);
+                } else if (VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) {
+                    *slot = (UINT_PTR)h;
+                    VirtualProtect(slot, sizeof *slot, old, &old);
+                    __sync_fetch_and_add(&patched_slots, 1);
                 }
             }
         }
@@ -1853,8 +2335,12 @@ static void scan_modules(void)
 #endif
     MEMORY_BASIC_INFORMATION mbi;
     char path[MAX_PATH];
+    int pass;
     if (__sync_lock_test_and_set(&scan_lock, 1)) return;    /* another thread is scanning */
     resolve_originals();
+    /* pass 0: modules not seen before - OpenSSL in them? (before patching, so an OpenSSL DLL found now is
+     * hooked in every module that imports it, whatever their order in memory); pass 1: patch the imports */
+    for (pass = 0; pass < 2; pass++, a = (u8 *)0x10000)
     while (a < limit && VirtualQuery(a, &mbi, sizeof mbi) == sizeof mbi) {
         u8 *next = (u8 *)mbi.BaseAddress + mbi.RegionSize;
         if (mbi.State == MEM_COMMIT && mbi.BaseAddress == mbi.AllocationBase && (u8 *)mbi.BaseAddress != (u8 *)self &&
@@ -1862,6 +2348,9 @@ static void scan_modules(void)
             GetModuleFileNameA((HMODULE)mbi.BaseAddress, path, sizeof path)) {
             const char *b = path, *p;
             for (p = path; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+            if (pass == 0) {
+                if (first_look((u8 *)mbi.BaseAddress)) tls_module((u8 *)mbi.BaseAddress, path, b);
+            } else
             /* not the system DLLs that implement hooked functions themselves (their own
              * internal calls would be recorded twice) */
             if (!ieq(b, "kernel32.dll") && !ieq(b, "kernelbase.dll") && !ieq(b, "ntdll.dll") &&
@@ -1918,6 +2407,12 @@ __declspec(dllexport) void WINAPI TickInit(void)
     }
     (void)k;
     tls = TlsAlloc();
+    ssl_depth = TlsAlloc();
+    {   /* test setting: OpenSSL DLLs are listened to through their protocol tables only */
+        char v[16];
+        DWORD n = GetEnvironmentVariableA("TICK_TEST_SSL", v, sizeof v);
+        ssl_static_only = n == 6 && !memcmp(v, "static", 6);
+    }
     resolve_originals();
     /* NT: serial and device calls at the system-call level (every caller) */
     if (!(GetVersion() & 0x80000000u)) nt_ok = nt_install();

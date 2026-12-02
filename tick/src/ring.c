@@ -131,6 +131,10 @@ const char *ring_call_name(u32 c, int posix)
     case CALL_USBFS_BULK: return "ioctl USBDEVFS_BULK";
     case CALL_USBFS_SUBMIT: return "ioctl USBDEVFS_SUBMITURB";
     case CALL_USBFS_REAP: return "ioctl USBDEVFS_REAPURB";
+    case CALL_SSL_READ: return "SSL_read";
+    case CALL_SSL_WRITE: return "SSL_write";
+    case CALL_SSL_CONNECT: return "SSL_connect";
+    case CALL_SSL_FREE: return "SSL_free";
     }
     return "?";
 }

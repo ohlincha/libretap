@@ -18,7 +18,8 @@ LibreTap window or `LibreTapCLI record` listens on a local socket, so the same c
   - **USBPcap import**: a capture made with Wireshark/USBPcap on the instrument PC.
 - **Tick** (`tick/`): a small program for the instrument PC itself (Windows 2000–11, Linux): records its screen and
   the vendor program's serial port calls into the same format. Its session folders are added to a LibreTap
-  recording; the clocks are matched from the traffic both saw (or Sync presses).
+  recording; the clocks are matched from the traffic both saw (or Sync presses). With Network (Tick 0.9) it also
+  records TLS connections made through OpenSSL decrypted: source `tls` next to the encrypted `net` (docs/FORMAT.md).
   Its *Find out...* button (Tick 0.8.1) writes `TickSessions/<date-time-PC>-survey.txt`: a read-only look at which
   serial ports, driver devices (with driver file and maker), USB devices, TCP/UDP endpoints, pipes and I/O modules
   each program holds, with a one-line recommendation of which box to tick. Ask the operator for that file first

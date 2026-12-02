@@ -1,0 +1,16 @@
+; import library for tests/tlsclient.c: the OpenSSL 0.9.8/1.0.x functions it calls (names only; the DLL
+; itself is not part of this repository, see tests/wine-test-tls.sh)
+LIBRARY ssleay32.dll
+EXPORTS
+SSL_library_init
+SSL_load_error_strings
+SSLv23_client_method
+SSL_CTX_new
+SSL_CTX_free
+SSL_new
+SSL_set_fd
+SSL_connect
+SSL_write
+SSL_read
+SSL_shutdown
+SSL_free

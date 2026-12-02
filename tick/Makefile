@@ -96,7 +96,13 @@ clean:
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
             $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/mklink.exe $(B)/lnkdump.exe \
             $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe \
-            $(B)/fakecard.exe $(B)/fakecard64.exe
+            $(B)/fakecard.exe $(B)/fakecard64.exe $(B)/tlsclient.exe $(B)/tlsclient-dyn.exe
+$(B)/libssleay32.a: tests/ssleay32.def | $(B)
+	$(CROSS)dlltool -m i386 -d $< -l $@
+$(B)/tlsclient.exe: tests/tlsclient.c $(B)/libssleay32.a | $(B)
+	$(CC) -O2 -o $@ tests/tlsclient.c $(B)/libssleay32.a -lws2_32
+$(B)/tlsclient-dyn.exe: tests/tlsclient.c | $(B)
+	$(CC) -O2 -DTLS_DYNAMIC -o $@ tests/tlsclient.c -lws2_32
 $(B)/fakecard.exe: tests/fakecard.c | $(B)
 	$(CC) -O2 -march=i486 $(OSVER) -o $@ $<
 $(B)/fakecard64.exe: tests/fakecard.c | $(B)
