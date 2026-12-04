@@ -153,6 +153,55 @@ private slots:
         QCOMPARE(ss.size(), 2);
         QCOMPARE(ss[1].toObject().value(QStringLiteral("how")).toString(), QStringLiteral("traffic"));
     }
+
+    void importWithOffset() {
+        QTemporaryDir ws;
+        synth::write(ws.filePath(QStringLiteral("rec/tap")), ws.filePath(QStringLiteral("usbstick/tick")), 42.25, 0, 300, false);
+        QFile pj(ws.filePath(QStringLiteral("rec/project.json")));
+        QVERIFY(pj.open(QIODevice::WriteOnly));
+        pj.write(R"({"format":"libretap-project","version":1,"sessions":[{"path":"tap","offset":0,"drift":0,"how":"reference"}]})");
+        pj.close();
+        int code = -1;
+        const QJsonObject im = run(ws.path(), {QStringLiteral("import"), QStringLiteral("rec"), ws.filePath(QStringLiteral("usbstick/tick")),
+                                               QStringLiteral("--offset"), QStringLiteral("4329.2")}, &code);
+        QCOMPARE(code, 0);
+        QVERIFY(im.value(QStringLiteral("matched")).toBool());
+        QCOMPARE(im.value(QStringLiteral("method")).toString(), QStringLiteral("manual"));
+        const QJsonObject show = run(ws.path(), {QStringLiteral("show"), QStringLiteral("rec")});
+        const QJsonObject s1 = show.value(QStringLiteral("sessions")).toArray()[1].toObject();
+        QCOMPARE(s1.value(QStringLiteral("how")).toString(), QStringLiteral("manual"));
+        QVERIFY2(std::abs(s1.value(QStringLiteral("offset")).toDouble() - 4329.2) < 1e-6, qPrintable(QJsonDocument(s1).toJson()));
+        run(ws.path(), {QStringLiteral("import"), QStringLiteral("rec"), ws.filePath(QStringLiteral("usbstick/tick")), QStringLiteral("--offset")}, &code);
+        QCOMPARE(code, 2);
+    }
+
+    void twoTickPortsStayApart() {
+        // Tick 0.9.3: one source per port, each named; two unnamed ports must not share a link
+        QTemporaryDir ws;
+        QDir().mkpath(ws.filePath(QStringLiteral("tick")));
+        QFile sj(ws.filePath(QStringLiteral("tick/session.json")));
+        QVERIFY(sj.open(QIODevice::WriteOnly));
+        sj.write(R"J({"format":"libretap-session","version":1,"recorder":"Tick 0.9.3","started":"2026-12-04T10:00:00.000+01:00","sources":[
+ {"id":"com-h64","kind":"api-serial","label":"unknown (handle 0x64) (prog.exe)","port":"unknown (handle 0x64)","process":"prog.exe"},
+ {"id":"com-h68","kind":"api-serial","label":"unknown (handle 0x68) (prog.exe)","port":"unknown (handle 0x68)","process":"prog.exe"}]})J");
+        sj.close();
+        QFile ev(ws.filePath(QStringLiteral("tick/events.jsonl")));
+        QVERIFY(ev.open(QIODevice::WriteOnly));
+        for (int i = 0; i < 20; ++i) {
+            const double t = 1796378400 + i;
+            ev.write(QStringLiteral(R"J({"t":%1,"kind":"data","src":"com-h64","port":"unknown (handle 0x64)","handle":"0x64","dir":"out","hex":"2a49444e3f0d","n":6})J"
+                                    "\n").arg(t, 0, 'f', 3).toUtf8());
+            ev.write(QStringLiteral(R"J({"t":%1,"kind":"data","src":"com-h68","port":"unknown (handle 0x68)","handle":"0x68","dir":"out","hex":"5354415455533f0d","n":6})J"
+                                    "\n").arg(t + 0.1, 0, 'f', 3).toUtf8());
+        }
+        ev.close();
+        QProcess p;
+        p.setProcessEnvironment(env(ws.path()));
+        p.start(QStringLiteral(CLI_PATH), {QStringLiteral("exchanges"), ws.filePath(QStringLiteral("tick"))});
+        p.waitForFinished(30000);
+        const QString o = QString::fromUtf8(p.readAllStandardOutput());
+        QVERIFY2(o.contains(QStringLiteral("unknown (handle 0x64)")) && o.contains(QStringLiteral("unknown (handle 0x68)")), qPrintable(o));
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCli)

@@ -41,7 +41,7 @@ LibreTapCLI record [--a P --b P] [--baud N|auto] [--format 7O1] [--usb-pico PORT
 LibreTapCLI status | start | mark "note" | sync | stop                      control the running recorder or window
 LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording live: new messages at once, repeats folded
 LibreTapCLI relabel REC --names A,B | --swap      fix the two sides' names afterwards (bytes untouched)
-LibreTapCLI import REC TICK_SESSION          add a Tick session and match the clocks
+LibreTapCLI import REC TICK_SESSION [--offset S]   add a Tick session and match the clocks (or set the offset)
 LibreTapCLI import-usbpcap FILE --device VID:PID … [--hubs]               a USBPcap capture, chosen devices only
 LibreTapCLI camera [--id ID] [--json]        camera picture: readability of the screen's text, screen region, settings
 LibreTapCLI camera optimise | reset          set exposure and focus for the screen | camera defaults

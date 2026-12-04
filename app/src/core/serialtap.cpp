@@ -280,6 +280,21 @@ QJsonObject BaudGuess::toJson() const {
             {QStringLiteral("leads"), ld}, {QStringLiteral("leads_sentence"), leadSentence}};
 }
 
+// Binary traffic (no rate reads as text): the fastest rate whose bytes are clean (few 0x00/0xFF-like values) while
+// the next faster rate that heard anything is clearly worse (or noise). nullptr when there is no such step.
+static const BaudGuess::Row* binaryRate(const BaudGuess& g) {
+    const BaudGuess::Row* found = nullptr;
+    for (size_t i = 0; i < g.rows.size(); ++i) {
+        const BaudGuess::Row& r = g.rows[i];
+        if (r.bytes < 32 || r.look.noise() || r.look.glitch > 0.25) continue;
+        const BaudGuess::Row* next = nullptr;
+        for (size_t j = i + 1; j < g.rows.size() && !next; ++j)
+            if (g.rows[j].bytes >= 8) next = &g.rows[j];
+        if (next && (next->look.noise() || next->look.glitch >= r.look.glitch + 0.15) && next->bytes > r.bytes) found = &r;
+    }
+    return found;
+}
+
 void judgeBaud(BaudGuess* g) {
     const BaudGuess::Row* best = nullptr;
     qint64 noiseBytes = 0, anyBytes = 0;
@@ -306,6 +321,14 @@ void judgeBaud(BaudGuess* g) {
                                 .arg(g->baud).arg(g->format, best->look.parity == 'O' ? QStringLiteral("odd") : QStringLiteral("even"))
                                 .arg(int(g->confidence * 100))
                           : QStringLiteral("The link talks at %1 baud (readable text, 8N1; confidence %2 %).").arg(g->baud).arg(int(g->confidence * 100));
+    } else if (const BaudGuess::Row* bin = binaryRate(*g)) {
+        // binary traffic: read too fast, every byte falls apart into 0x00/0xF0/0xFE-like pieces; read at the right
+        // speed or slower the bytes look alike. The right speed is the fastest one before that change.
+        g->baud = bin->baud;
+        g->sure = true;
+        g->confidence = 1 - bin->look.glitch;
+        g->sentence = QStringLiteral("The link talks at %1 baud (binary data, 8N1: the fastest speed at which the bytes are not "
+                                     "broken up; confidence %2 %).").arg(g->baud).arg(int(g->confidence * 100));
     } else if (best) {
         g->baud = best->baud;
         g->confidence = best->look.score();
@@ -322,10 +345,10 @@ void judgeBaud(BaudGuess* g) {
     }
 }
 
-BaudGuess guessBaudChecked(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
-    BaudGuess g = guessBaud(ports, seconds, progress);
+BaudGuess guessBaudCheckedWith(BaudListener& l, const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
+    BaudGuess g = guessBaudWith(l, ports, seconds, progress);
     if (g.sure || !g.baud) return g;
-    const BaudGuess again = guessBaud(ports, seconds, progress);
+    const BaudGuess again = guessBaudWith(l, ports, seconds, progress);
     if (again.baud == g.baud) return g;
     BaudGuess none = again;
     none.baud = 0;
@@ -380,40 +403,66 @@ static void describeLeads(BaudGuess* g, const QStringList& ports, const std::vec
     if (lines.size() > 1 && anyBad) g->leadSentence = lines.join(QStringLiteral(" "));
 }
 
-BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
-    BaudGuess g;
+namespace {
+class PortListener : public BaudListener {
+public:
     std::vector<std::unique_ptr<QSerialPort>> open;
     LineFormat f;
-    QString err;
-    for (const QString& p : ports) {
-        auto sp = openListening(p, f, &err);
-        if (!sp) {
-            g.sentence = err;
-            return g;
-        }
-        open.push_back(std::move(sp));
-    }
-    std::vector<std::vector<QByteArray>> perRate;   // [rate][port]: kept so each lead can be judged on its own
-    for (int b : commonBauds()) {
-        if (progress) progress(b);
-        f.baud = b;
-        QByteArray data;
-        std::vector<QByteArray> each(open.size());
+    QElapsedTimer clock;
+    PortListener() { clock.start(); }
+    void setRate(int baud) override {
+        f.baud = baud;
         for (auto& p : open) {
             configure(p.get(), f);
             p->clear(QSerialPort::Input);
         }
-        QElapsedTimer clock;
-        clock.start();
-        while (clock.elapsed() < seconds * 1000) {
-            QEventLoop loop;
-            QTimer::singleShot(20, &loop, &QEventLoop::quit);
-            loop.exec();
-            for (size_t i = 0; i < open.size(); ++i) {
-                const QByteArray chunk = open[i]->readAll();
-                data += chunk;
-                each[i] += chunk;
+    }
+    std::vector<QByteArray> poll() override {
+        QEventLoop loop;
+        QTimer::singleShot(20, &loop, &QEventLoop::quit);
+        loop.exec();
+        std::vector<QByteArray> got;
+        for (auto& p : open) got.push_back(p->readAll());
+        return got;
+    }
+    double now() override { return clock.elapsed() / 1000.0; }
+};
+}  // namespace
+
+BaudGuess guessBaudWith(BaudListener& l, const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
+    BaudGuess g;
+    const std::vector<int>& rates = commonBauds();
+    std::vector<std::vector<QByteArray>> perRate;   // [rate][port]: kept so each lead can be judged on its own
+    // wait for the line to wake up (as long as a sweep would take): a quiet start says nothing about the speed
+    if (progress) progress(rates.front());
+    l.setRate(rates.front());
+    bool woke = false;
+    for (const double end = l.now() + seconds * rates.size(); l.now() < end && !woke;)
+        for (const QByteArray& b : l.poll()) woke = woke || !b.isEmpty();
+    if (!woke) {
+        for (int b : rates) g.rows.push_back({b, 0, 0, {}, lookAt({})});
+        judgeBaud(&g);
+        return g;
+    }
+    for (int b : rates) {
+        if (progress) progress(b);
+        l.setRate(b);
+        QByteArray data;
+        std::vector<QByteArray> each(size_t(ports.size()));
+        const double start = l.now();
+        double active = 0, last = l.now(), lastByte = -1e9;
+        while (active < seconds && l.now() - start < 3 * seconds) {
+            const std::vector<QByteArray> got = l.poll();
+            const double t = l.now();
+            bool any = false;
+            for (size_t i = 0; i < got.size() && i < each.size(); ++i) {
+                data += got[i];
+                each[i] += got[i];
+                any = any || !got[i].isEmpty();
             }
+            if (any) lastByte = t;
+            if (t - lastByte < 0.3) active += t - last;   // gaps longer than 0.3 s do not count
+            last = t;
         }
         const ByteLook look = lookAt(data);
         g.rows.push_back({b, data.size(), look.parity ? look.text7 : look.text, data.left(40), look});
@@ -422,6 +471,32 @@ BaudGuess guessBaud(const QStringList& ports, double seconds, const std::functio
     judgeBaud(&g);
     describeLeads(&g, ports, perRate);
     return g;
+}
+
+static std::unique_ptr<PortListener> openListener(const QStringList& ports, BaudGuess* g) {
+    auto l = std::make_unique<PortListener>();
+    QString err;
+    for (const QString& p : ports) {
+        auto sp = openListening(p, l->f, &err);
+        if (!sp) {
+            g->sentence = err;
+            return nullptr;
+        }
+        l->open.push_back(std::move(sp));
+    }
+    return l;
+}
+
+BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
+    BaudGuess g;
+    auto l = openListener(ports, &g);
+    return l ? guessBaudWith(*l, ports, seconds, progress) : g;
+}
+
+BaudGuess guessBaudChecked(const QStringList& ports, double seconds, const std::function<void(int)>& progress) {
+    BaudGuess g;
+    auto l = openListener(ports, &g);
+    return l ? guessBaudCheckedWith(*l, ports, seconds, progress) : g;
 }
 
 }  // namespace lt

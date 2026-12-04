@@ -50,10 +50,13 @@ static char ini_path[MAX_PATH];
 #define SC(v) ((v) * S100 / 100)
 #ifdef TICK_SCREEN_ONLY
 #define KINDS_H 0
+#define PORTS_H 0
 #else
 #define KINDS_H 24
+#define PORTS_H 84              /* the list of serial ports: a header and four lines, never scrolled */
 #endif
-#define CLIENT_H (324 + KINDS_H)
+#define PORTS_Y (290 + KINDS_H) /* below the status lines */
+#define CLIENT_H (324 + KINDS_H + PORTS_H)
 
 static void update_status_later(void);
 
@@ -455,13 +458,151 @@ static void create_controls(void)
     h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194 + k, 380, 16, IDC_STAT1, f_text);
     h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
     h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);   /* 4 lines */
-    mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k, 100, 26, IDC_ADV, f_text);
+    mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k + PORTS_H, 100, 26, IDC_ADV, f_text);
 #ifndef TICK_SCREEN_ONLY
-    h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 290 + k, 120, 26, IDC_FINDOUT, f_text);
+    h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 290 + k + PORTS_H, 120, 26, IDC_FINDOUT, f_text);
 #endif
     SendMessageA(h_note, EM_LIMITTEXT, 250, 0);
     note_proc = (WNDPROC)SetWindowLongA(h_note, GWL_WNDPROC, (LONG)(UINT_PTR)note_wndproc);
 }
+
+#ifndef TICK_SCREEN_ONLY
+/* ---------------- the serial ports being recorded ----------------
+ * One line per port: name, program, settings, and for each direction a light (green while bytes
+ * pass) and the byte count.  At most four lines; the last says how many more there are. */
+#define LIGHT_MS 200
+
+static void fmt_bytes(char *out, u32 n)
+{
+    sbuf b;
+    sb_init(&b, 16);
+    if (n < 10000) sb_u32(&b, n);
+    else if (n < 10000000) { sb_u32(&b, n / 1000); sb_str(&b, " k"); }
+    else { sb_u32(&b, n / 1000000); sb_str(&b, " M"); }
+    copy_str(out, b.p ? b.p : "", 16);
+    sb_free(&b);
+}
+
+static void ports_rect(RECT *r)
+{
+    r->left = SC(10); r->right = SC(400);
+    r->top = SC(PORTS_Y); r->bottom = SC(PORTS_Y + PORTS_H - 2);
+}
+
+static void light(HDC m, int x, int y, int on)
+{
+    RECT q;
+    HBRUSH br;
+    q.left = x; q.top = y; q.right = x + SC(9); q.bottom = y + SC(9);
+    br = CreateSolidBrush(RGB(90, 90, 90));
+    FillRect(m, &q, br);
+    DeleteObject(br);
+    q.left++; q.top++; q.right--; q.bottom--;
+    br = CreateSolidBrush(on ? RGB(0, 210, 0) : RGB(200, 200, 200));
+    FillRect(m, &q, br);
+    DeleteObject(br);
+}
+
+/* a number that changes when anything on the list would look different */
+static u32 ports_look(void)
+{
+    tick_port p[8];
+    int i, n = listener_ports(p, 8);
+    DWORD now = GetTickCount();
+    u32 h = (u32)n * 2654435761u;
+    for (i = 0; i < n; i++) {
+        h = h * 31 + p[i].in * 7 + p[i].out * 13 + (u32)p[i].before + (u32)lstrlenA(p[i].fmt);
+        h = h * 31 + (p[i].t_in && now - p[i].t_in < LIGHT_MS) * 2 + (p[i].t_out && now - p[i].t_out < LIGHT_MS);
+    }
+    return h;
+}
+
+static void paint_ports(HDC dc)
+{
+    static const int cx[6] = {0, 134, 206, 266, 322, 390};     /* port, program, settings, sent, received */
+    tick_port p[8];
+    int i, n = listener_ports(p, 8), rows, before = 0, line = 16;
+    RECT r, t;
+    HDC m;
+    HBITMAP bm, ob;
+    HFONT of;
+    DWORD now = GetTickCount();
+    char num[16];
+    ports_rect(&r);
+    m = CreateCompatibleDC(dc);
+    bm = CreateCompatibleBitmap(dc, r.right - r.left, r.bottom - r.top);
+    ob = SelectObject(m, bm);
+    t.left = 0; t.top = 0; t.right = r.right - r.left; t.bottom = r.bottom - r.top;
+    FillRect(m, &t, GetSysColorBrush(COLOR_BTNFACE));
+    SetBkMode(m, TRANSPARENT);
+    of = SelectObject(m, f_text);
+    for (i = 0; i < n; i++) before |= p[i].before;
+    if (n) {
+        static const char *head[5] = {"Port", "Program", "Settings", "Sent", "Received"};
+        SetTextColor(m, GetSysColor(COLOR_GRAYTEXT));
+        for (i = 0; i < 5; i++) {
+            t.left = SC(cx[i]); t.right = SC(cx[i + 1]) - 2; t.top = 0; t.bottom = SC(line);
+            DrawTextA(m, head[i], -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        }
+    }
+    rows = 4 - before;
+    SetTextColor(m, GetSysColor(COLOR_BTNTEXT));
+    for (i = 0; i < n && i < rows; i++) {
+        int y = SC(line * (i + 1));
+        const char *prog = listener_program();
+        if (i == rows - 1 && n > rows) {
+            sbuf b;
+            sb_init(&b, 40);
+            sb_str(&b, "and ");
+            sb_u32(&b, (u32)(n - i));
+            sb_str(&b, " more ports");
+            t.left = 0; t.right = SC(cx[5]); t.top = y; t.bottom = y + SC(line);
+            DrawTextA(m, b.p ? b.p : "", -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+            sb_free(&b);
+            break;
+        }
+        t.top = y; t.bottom = y + SC(line);
+        t.left = 0; t.right = SC(cx[1]) - 4;
+        DrawTextA(m, p[i].name, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        t.left = SC(cx[1]); t.right = SC(cx[2]) - 4;
+        DrawTextA(m, prog, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        t.left = SC(cx[2]); t.right = SC(cx[3]) - 4;
+        DrawTextA(m, p[i].fmt[0] ? p[i].fmt : "-", -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        light(m, SC(cx[3]), y + SC(4), p[i].t_out && now - p[i].t_out < LIGHT_MS);
+        fmt_bytes(num, p[i].out);
+        t.left = SC(cx[3] + 12); t.right = SC(cx[4]) - 4;
+        DrawTextA(m, num, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+        light(m, SC(cx[4]), y + SC(4), p[i].t_in && now - p[i].t_in < LIGHT_MS);
+        fmt_bytes(num, p[i].in);
+        t.left = SC(cx[4] + 12); t.right = SC(cx[5]);
+        DrawTextA(m, num, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    }
+    if (before) {
+        int y = SC(line * (n < rows ? n + 1 : rows + 1));
+        SetTextColor(m, RGB(0, 0, 160));
+        t.left = 0; t.right = SC(cx[5]); t.top = y; t.bottom = y + SC(line);
+        DrawTextA(m, "Restart the instrument program to record its start-up.", -1, &t,
+                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    SelectObject(m, of);
+    BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, m, 0, 0, SRCCOPY);
+    SelectObject(m, ob);
+    DeleteObject(bm);
+    DeleteDC(m);
+}
+
+static void ports_timer(void)
+{
+    static u32 last;
+    u32 now = ports_look();
+    if (now != last) {
+        RECT r;
+        last = now;
+        ports_rect(&r);
+        InvalidateRect(g_hwnd, &r, FALSE);
+    }
+}
+#endif
 
 static void paint_clock(HDC dc)
 {
@@ -732,13 +873,21 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         update_buttons();
         return 0;
     case WM_TIMER:
-        if (w == 1) { tick_clock(); check_pick(); programs_timer(); }
+        if (w == 1) {
+            tick_clock(); check_pick(); programs_timer();
+#ifndef TICK_SCREEN_ONLY
+            ports_timer();
+#endif
+        }
         else { update_status(); session_flush_if_due(); }
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(h, &ps);
         paint_clock(dc);
+#ifndef TICK_SCREEN_ONLY
+        paint_ports(dc);
+#endif
         EndPaint(h, &ps);
         return 0;
     }

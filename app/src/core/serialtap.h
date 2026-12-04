@@ -104,7 +104,19 @@ struct BaudGuess {
     std::vector<Lead> leads;
     QString leadSentence;   // "" when every lead looks the same; otherwise a line per lead, for the operator
 };
-// Listens `seconds` per rate on all the ports together (both tap lines). Runs an event loop; progress gets the
+// What guessBaud listens through (real ports, or a simulated line in the tests): setRate configures the ports and
+// clears what they hold; poll waits about 20 ms and returns what arrived on each port; now is in seconds.
+struct BaudListener {
+    virtual ~BaudListener() = default;
+    virtual void setRate(int baud) = 0;
+    virtual std::vector<QByteArray> poll() = 0;
+    virtual double now() = 0;
+};
+// The sweep: waits for the first bytes (a line that is idle at first is not judged on its silence), then listens at
+// each rate until `seconds` of traffic have passed (idle gaps do not count; at most 3 × seconds per rate).
+BaudGuess guessBaudWith(BaudListener& l, const QStringList& ports, double seconds, const std::function<void(int baud)>& progress = {});
+BaudGuess guessBaudCheckedWith(BaudListener& l, const QStringList& ports, double seconds, const std::function<void(int baud)>& progress = {});
+// Listens on all the ports together (both tap lines). Runs an event loop; progress gets the
 // rate being tried.
 BaudGuess guessBaud(const QStringList& ports, double seconds, const std::function<void(int baud)>& progress = {});
 // The verdict from rows already listened to (guessBaud's second half; for tests).

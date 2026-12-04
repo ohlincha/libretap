@@ -163,6 +163,74 @@ static void remove_handle(HANDLE h)
     unlock();
 }
 
+/* ---------------- the device behind a handle ----------------
+ * A port the program opened before Tick attached has no COM name in Tick's records.  Its kernel
+ * object's name ("\Device\Serial0") is asked here; Tick.exe turns it into "COM1" with the registry
+ * (HKLM\HARDWARE\DEVICEMAP\SERIALCOMM).  The question can wait while a synchronous read is pending
+ * on the handle, so it is asked in a thread of its own and given up after half a second (that
+ * thread finishes on its own later).  NtQueryObject is looked up by name: Windows 2000 and later;
+ * Windows 9x has none (no name then). */
+typedef LONG (NTAPI *NTQUERYOBJECT)(HANDLE, int, PVOID, ULONG, PULONG);
+typedef struct { volatile LONG refs; HANDLE h; char name[96]; } name_job;
+
+static void job_release(name_job *j)
+{
+    if (InterlockedDecrement(&j->refs) == 0) rt_free(j);
+}
+
+static DWORD WINAPI name_worker(LPVOID arg)
+{
+    name_job *j = arg;
+    ULONG buf[200], len = 0;                /* OBJECT_NAME_INFORMATION: UNICODE_STRING + name */
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    NTQUERYOBJECT q = nt ? (NTQUERYOBJECT)(void *)GetProcAddress(nt, "NtQueryObject") : 0;
+    tick_in();
+    if (q && q(j->h, 1 /* ObjectNameInformation */, buf, sizeof buf - 4, &len) >= 0) {
+        const USHORT n = ((const USHORT *)buf)[0] / 2;
+        const WCHAR *w = *(WCHAR *const *)((const u8 *)buf + sizeof(void *));
+        u32 i;
+        if (w && n < sizeof j->name) {
+            for (i = 0; i < n; i++) j->name[i] = w[i] > 32 && w[i] < 127 ? (char)w[i] : '?';
+            j->name[n] = 0;
+        }
+    }
+    tick_out();
+    job_release(j);
+    return 0;
+}
+
+/* "\Device\Serial0" into name, or "" when it cannot be found out */
+static void device_name(HANDLE h, char *name, u32 cap)
+{
+    name_job *j = rt_alloc(sizeof *j);
+    HANDLE th;
+    name[0] = 0;
+    if (!j) return;
+    j->refs = 2;
+    j->h = h;
+    if (!(th = CreateThread(0, 0, name_worker, j, 0, 0))) { rt_free(j); return; }
+    if (WaitForSingleObject(th, 500) == WAIT_OBJECT_0) {
+        u32 i;
+        for (i = 0; i + 1 < cap && j->name[i]; i++) name[i] = j->name[i];
+        name[i] = 0;
+    }
+    CloseHandle(th);
+    job_release(j);
+}
+
+/* a serial port Tick did not see being opened: recorded as "COM?" with its handle; the open record
+ * carries why, then a NUL, then the device's name when known (Tick.exe names the port from it) */
+static void adopted_open(HANDLE h, const char *port, const char *why)
+{
+    char buf[200];
+    u32 n = 0, k;
+    for (k = 0; why[k] && n < 100; k++) buf[n++] = why[k];
+    buf[n++] = 0;
+    device_name(h, buf + n, sizeof buf - n);
+    while (buf[n]) n++;
+    emit(REC_OPEN, h, port, 1, 0, 1, buf, n, 0, 0);
+}
+
 /* attached to a running program: COM ports opened before we came are found
  * by asking the handle itself (character device that answers GetCommState) */
 static int is_com(HANDLE h, char *port)
@@ -178,7 +246,7 @@ static int is_com(HANDLE h, char *port)
     if (GetFileType(h) == FILE_TYPE_CHAR && GetCommState(h, &d)) {
         port[0] = 'C'; port[1] = 'O'; port[2] = 'M'; port[3] = '?'; port[4] = 0;
         add_handle(h, port);
-        emit(REC_OPEN, h, port, 1, 0, 1, "(opened before Tick attached)", 29, 0, 0);
+        adopted_open(h, port, "(opened before Tick attached)");
         emit(REC_DCB, h, port, 1, 0, 1, &d, sizeof d, 0, 0);
         return 1;
     }
@@ -1651,7 +1719,7 @@ static int adopt_serial(HANDLE h, char *port, const char *why)
     if (left_out(KIND_SERIAL) || !h || h == INVALID_HANDLE_VALUE) return 0;
     port[0] = 'C'; port[1] = 'O'; port[2] = 'M'; port[3] = '?'; port[4] = 0;
     add_handle(h, port);
-    emit(REC_OPEN, h, port, 1, 0, 1, why, (u32)strlen(why), 0, 0);
+    adopted_open(h, port, why);
     report_dcb(h, port);
     return 1;
 }

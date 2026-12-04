@@ -40,6 +40,8 @@ MatchResult matchSessions(const Session& ref, const Session& other);   // traffi
 
 // Matches session `other` of the project to session `ref` and stores the result in the project (not saved).
 MatchResult matchInProject(Project& p, int ref, int other);
+// Places session `other` by hand: other_t + offset = ref_t (no drift), how = "manual" (kept by matchAll).
+MatchResult setOffsetInProject(Project& p, int ref, int other, double offset);
 // Matches every session that is not the reference (index 0) and not matched by hand.
 void matchAll(Project& p);
 

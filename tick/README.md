@@ -327,6 +327,15 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
+Tick 0.9.3 (2026-12-04), *one source per serial port*: under Wine (Windows XP mode; `tests/wine-test-twoports.sh`)
+a test program with two COM ports (each on its own pretend instrument), started from Tick: sources `com1` and
+`com2`, each with only its own traffic, `port` and `handle` on every event; and the same program running first,
+found and attached to: two sources `unknown (handle 0x64)` and `unknown (handle 0x68)`, kept apart (Wine gives no
+device name for a COM port on a pseudo-terminal). **Not tested:** naming such ports from `\Device\SerialN` on
+real Windows (2000/XP/7/10), ports of 16-bit programs under NTVDM. The window's port list (name, program,
+settings, sent/received lights and counts, and "Restart the instrument program to record its start-up." when a
+port was already open) is drawn with Windows 95/2000 functions only.
+
 Tick 0.9.0 (2026-12-02), *TLS decrypted*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-tls.sh`) a 32-bit
 test program talking TLS to a local server through OpenSSL 1.0.1e DLLs (`ssleay32.dll`/`libeay32.dll`, the copy
 the vendor software ships; not in this repository, `TICK_TEST_OPENSSL_DIR`), three ways: through its import table, through

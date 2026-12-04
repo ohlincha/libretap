@@ -1,3 +1,4 @@
+#include <algorithm>
 // What the first real captures taught (2026-11-30): noise is not traffic, 7 data bits with parity are found, the
 // sides of a serial tap are decided by content (or by a Tick source of the same bytes), never by timing alone, and
 // Tick's own direction is never turned round; key frames leave out telemetry.
@@ -64,6 +65,86 @@ struct Rec {
 };
 }  // namespace
 
+
+// A serial line simulated bit by bit, read by a UART at any rate (start bit, 8 data bits LSB first, stop bit;
+// a byte whose stop bit is low is delivered as read, as Linux does without parity checking). Synthetic traffic only.
+struct SimLine {
+    double T = 19200;
+    std::vector<double> start;      // start-bit times of the bytes sent
+    std::vector<quint8> byte;
+    void send(double t, const QByteArray& b) {
+        if (!start.empty()) t = std::max(t, start.back() + 10 / T);
+        for (char c : b) start.push_back(t), byte.push_back(quint8(c)), t += 10 / T;
+    }
+    int level(double t) const {
+        auto it = std::upper_bound(start.begin(), start.end(), t);
+        if (it == start.begin()) return 1;
+        const size_t i = size_t(it - start.begin()) - 1;
+        const int k = int((t - start[i]) * T);
+        if (k == 0) return 0;
+        if (k <= 8) return (byte[i] >> (k - 1)) & 1;
+        return 1;
+    }
+    // the first time >= t at which the line is at level v (scanning in steps of a sixteenth of a bit)
+    double next(double t, int v, double until) const {
+        const double step = 1 / (16 * T);
+        while (t < until) {
+            if (level(t) == v) return t;
+            if (v == 0) {   // jump over idle stretches straight to the next byte
+                auto it = std::upper_bound(start.begin(), start.end(), t);
+                if (it != start.begin() && t - *(it - 1) >= 10 / T) {
+                    if (it == start.end()) return until;
+                    t = std::max(t, *it);
+                    continue;
+                }
+            }
+            t += step;
+        }
+        return until;
+    }
+    // what a receiver at rate R hears from t0 to t1 (it starts idle at t0)
+    QByteArray receive(double R, double t0, double t1) const {
+        QByteArray out;
+        double t = next(t0, 1, t1);
+        while (t < t1) {
+            t = next(t, 0, t1);
+            if (t >= t1) break;
+            if (level(t + 0.5 / R) != 0) { t += 0.5 / R; t = next(t, 1, t1); continue; }
+            unsigned x = 0;
+            for (int i = 0; i < 8; ++i) x |= unsigned(level(t + (1.5 + i) / R)) << i;
+            out += char(x);
+            t = next(t + 9.5 / R, 1, t1 + 1);
+        }
+        return out;
+    }
+};
+
+struct SimListener : BaudListener {
+    const SimLine* line[2];
+    double t = 0, rate = 0;
+    void setRate(int baud) override { rate = baud; }
+    std::vector<QByteArray> poll() override {
+        const double t0 = t;
+        t += 0.02;
+        return {line[0]->receive(rate, t0, t), line[1]->receive(rate, t0, t)};
+    }
+    double now() override { return t; }
+};
+
+// a polling program on a DLE-framed binary link: request, answer 30 ms later, every 250 ms, after `idle` s quiet
+static void binaryTraffic(SimLine* pc, SimLine* inst, double idle, double until) {
+    quint32 r = 12345;
+    auto rnd = [&]() { r = r * 1103515245u + 12345u; return quint8(r >> 16); };
+    for (double t = idle; t < until; t += 0.25) {
+        const quint8 seq = rnd();
+        pc->send(t, QByteArray("\x10\x02", 2) + char(seq) + QByteArray("\x21\x05\x01", 3) + char(seq ^ 0x5A) + QByteArray("\x10\x03", 2));
+        QByteArray a("\x10\x02", 2);
+        a += char(seq);
+        for (int i = 0; i < 16; ++i) a += char(rnd());
+        inst->send(t + 0.03, a + QByteArray("\x10\x03", 2));
+    }
+}
+
 class TestNoise : public QObject {
     Q_OBJECT
 private slots:
@@ -89,6 +170,47 @@ private slots:
         QVERIFY(!odd.noise());
         QCOMPARE(lookAt(withParity("MEAS?\r\nM 0.1234 V\r\n", 'E').repeated(10)).format(), QStringLiteral("7E1"));
         QCOMPARE(lookAt("MEAS?\r\nM 0.1234 V\r\n").format(), QStringLiteral("8N1"));     // plain ASCII: no parity bit
+    }
+
+    void autoBaudBinaryAfterIdle() {
+        // clean 19200 binary traffic that starts after 6 s of silence: found, the same both times, sure
+        SimLine pc, inst;
+        binaryTraffic(&pc, &inst, 6, 300);
+        SimListener l;
+        l.line[0] = &pc, l.line[1] = &inst;
+        const BaudGuess g = guessBaudCheckedWith(l, {QStringLiteral("a"), QStringLiteral("b")}, 1.0);
+        QCOMPARE(g.baud, 19200);
+        QVERIFY(g.sure);
+        QVERIFY2(g.sentence.contains(QStringLiteral("binary")), qPrintable(g.sentence));
+        // the same with 4 s gaps in the traffic
+        SimLine pc2, inst2;
+        for (double t0 = 2; t0 < 300; t0 += 6) binaryTraffic(&pc2, &inst2, t0, t0 + 2);
+        SimListener l2;
+        l2.line[0] = &pc2, l2.line[1] = &inst2;
+        const BaudGuess g2 = guessBaudCheckedWith(l2, {QStringLiteral("a"), QStringLiteral("b")}, 1.0);
+        QCOMPARE(g2.baud, 19200);
+        // and a silent line: nothing to find, said so
+        SimLine q1, q2;
+        SimListener l3;
+        l3.line[0] = &q1, l3.line[1] = &q2;
+        const BaudGuess g3 = guessBaudCheckedWith(l3, {QStringLiteral("a"), QStringLiteral("b")}, 0.5);
+        QCOMPARE(g3.baud, 0);
+        QVERIFY(g3.sentence.startsWith(QStringLiteral("Nothing arrived")));
+    }
+
+    void autoBaudText() {
+        // 9600 text after a quiet start: still the text rule
+        SimLine pc, inst;
+        pc.T = inst.T = 9600;
+        for (double t = 3; t < 300; t += 0.3) {
+            pc.send(t, "MEAS?\r\n");
+            inst.send(t + 0.02, "M 0.1234 V\r\n");
+        }
+        SimListener l;
+        l.line[0] = &pc, l.line[1] = &inst;
+        const BaudGuess g = guessBaudCheckedWith(l, {QStringLiteral("a"), QStringLiteral("b")}, 1.0);
+        QCOMPARE(g.baud, 9600);
+        QVERIFY(g.sure);
     }
 
     void baudVerdict() {

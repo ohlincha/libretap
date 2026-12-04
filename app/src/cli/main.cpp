@@ -68,7 +68,9 @@ not first (`guess` listens instead of recording). Then `mark` before every chang
   LibreTapCLI sessions                       recordings in the workspace (~/LibreTap or $LIBRETAP_HOME)
   LibreTapCLI show REC [--hex] [--frames]    a recording as text (REC: folder, name, or "latest")
   LibreTapCLI match A B [--save]             clock offset and drift of session B against session A
-  LibreTapCLI import REC SESSION             add a session folder (e.g. from Tick) to a recording and match it
+  LibreTapCLI import REC SESSION [--offset S]   add a session folder (e.g. from Tick) to a recording and match the
+                                             clocks (refused below 60 % confidence); --offset S: session t + S =
+                                             recording t, set by hand
   LibreTapCLI decode-usb DUMP [--low] [--ftdi]   decode a usb-sniffer-lite text dump (or raw/usb_stream.bin) into transfers
   LibreTapCLI pcap FILE [--ip IP]            a pcap/pcapng file as conversations and packet summaries
   LibreTapCLI import-usbpcap FILE [--device VID:PID|ADDRESS]… [--hubs] [--all] [--name NAME]
@@ -1146,7 +1148,10 @@ void printMatch(const MatchResult& m) {
         return;
     }
     out(m.message);
-    if (m.matches)
+    if (m.matches && !m.ok)
+        out(QStringLiteral("rejected candidate: offset %1 s, %2 of %3 pieces, confidence %4% (not used)")
+                .arg(m.offset, 0, 'f', 4).arg(m.matches).arg(m.probes).arg(int(m.confidence * 100)));
+    else if (m.matches && m.method != QLatin1String("manual"))
         out(QStringLiteral("offset %1 s, drift %2 ppm, %3 of %4 pieces, residual %5 ms, confidence %6%, read lag %7 ms")
                 .arg(m.offset, 0, 'f', 4).arg(m.drift * 1e6, 0, 'f', 2).arg(m.matches).arg(m.probes)
                 .arg(m.residual * 1000, 0, 'f', 2).arg(int(m.confidence * 100)).arg(m.readLag * 1000, 0, 'f', 1));
@@ -1305,15 +1310,25 @@ int cmdMatch(const QStringList& args) {
     return m.ok ? 0 : 1;
 }
 
-int cmdImport(const QStringList& args) {
-    if (args.size() != 2) return fail(QStringLiteral("import RECORDING SESSION-FOLDER"), 2);
+int cmdImport(const QStringList& argsIn) {
+    QStringList args = argsIn;
+    bool haveOffset = false;
+    double offset = 0;
+    if (const int k = args.indexOf(QStringLiteral("--offset")); k >= 0) {
+        bool ok = false;
+        if (k + 1 < args.size()) offset = args[k + 1].toDouble(&ok);
+        if (!ok) return fail(QStringLiteral("--offset needs a number of seconds (the session's clock + offset = the recording's)"), 2);
+        haveOffset = true;
+        args.remove(k, 2);
+    }
+    if (args.size() != 2) return fail(QStringLiteral("import RECORDING SESSION-FOLDER [--offset SECONDS]"), 2);
     Project p;
     QString err;
     if (!Project::load(resolve(args[0]), &p, &err)) return fail(err);
     if (!p.isSaved()) return fail(QStringLiteral("%1 is not a recording folder").arg(args[0]));
     int idx = -1;
     if (!p.addSession(args[1], &err, &idx)) return fail(err);
-    const MatchResult m = idx > 0 ? matchInProject(p, 0, idx) : MatchResult{};
+    const MatchResult m = idx <= 0 ? MatchResult{} : haveOffset ? setOffsetInProject(p, 0, idx, offset) : matchInProject(p, 0, idx);
     if (!p.save(&err)) return fail(err);
     if (gJson) {
         QJsonObject o = m.toJson();

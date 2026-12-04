@@ -210,8 +210,10 @@ MatchResult matchTraffic(const Session& ref, const Session& other) {
                         .arg(r.matches)
                         .arg(r.residual * 1000, 0, 'f', 1);
     else if (r.matches >= 3)
-        r.message = QStringLiteral("The traffic matches in more than one place (confidence %1 %). "
-                                   "Press Sync on both recorders next time.").arg(int(r.confidence * 100));
+        r.message = QStringLiteral("Clocks NOT matched: the traffic matches in more than one place (best %1 s at confidence %2 %, "
+                                   "below the 60 % needed), so the session is not placed on the time line. Give the offset "
+                                   "with import --offset SECONDS, or press Sync on both recorders next time.")
+                        .arg(r.offset, 0, 'f', 1).arg(int(r.confidence * 100));
     else
         r.message = QStringLiteral("Too little traffic in common to match the clocks (%1 pieces).").arg(r.matches);
     return r;
@@ -269,6 +271,27 @@ MatchResult matchInProject(Project& p, int ref, int other) {
     o.drift = (1 + m.drift) * (1 + rs.drift) - 1;
     o.how = m.method;
     o.match = m.toJson();
+    return m;
+}
+
+MatchResult setOffsetInProject(Project& p, int ref, int other, double offset) {
+    MatchResult m;
+    m.ok = true;
+    m.method = QStringLiteral("manual");
+    m.offset = offset;
+    m.confidence = 1;
+    ProjectSession& o = p.sessions[other];
+    const ProjectSession& rs = p.sessions[ref];
+    m.t0 = o.session.start();
+    o.t0 = m.t0;
+    o.offset = rs.toProject(m.t0 + offset) - m.t0;
+    o.drift = rs.drift;
+    o.how = m.method;
+    o.match = m.toJson();
+    m.message = QStringLiteral("Clocks set by hand: %1 is %2 s %3.")
+                    .arg(o.session.name())
+                    .arg(std::abs(offset), 0, 'f', 3)
+                    .arg(offset >= 0 ? QStringLiteral("behind") : QStringLiteral("ahead"));
     return m;
 }
 

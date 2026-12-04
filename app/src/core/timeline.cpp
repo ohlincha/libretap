@@ -85,8 +85,11 @@ RowText describe(const Project& p, const TItem& i) {
             r.who = (r.dir == 0 ? QStringLiteral("PC → Instrument") : QStringLiteral("Instrument → PC")) +
                     QStringLiteral(" (USB ep %1)").arg(e.o.value(QStringLiteral("ep")).toInt());
         } else {
-            QString label = src.value(QStringLiteral("label")).toString(e.src);
-            if (const int k = label.indexOf(QStringLiteral(" (")); k > 0) label = label.left(k);   // "COM1 (VENDOR.EXE)" → COM1
+            QString label = src.value(QStringLiteral("port")).toString();     // Tick 0.9.3: "COM1", "unknown (handle 0x1C4)"
+            if (label.isEmpty()) {
+                label = src.value(QStringLiteral("label")).toString(e.src);
+                if (const int k = label.indexOf(QStringLiteral(" (")); k > 0) label = label.left(k);   // "COM1 (VENDOR.EXE)" → COM1
+            }
             r.dir = dir == QLatin1String("out") ? 0 : dir == QLatin1String("in") ? 1 : -1;
             r.who = (r.dir == 0 ? QStringLiteral("Program wrote") : r.dir == 1 ? QStringLiteral("Program read") : dir) +
                     QStringLiteral(" (%1)").arg(label);

@@ -29,6 +29,7 @@ const char *listener_program(void) { return ""; }
 void listener_session_changed(void) {}
 void listener_detach_all(void) {}
 const char *listener_status(void) { return ""; }
+int listener_ports(tick_port *out, int max) { (void)out; (void)max; return 0; }
 #else
 
 #include "ring.h"
@@ -44,8 +45,9 @@ static char prog_name[MAX_PATH], prog_path[MAX_PATH];
 static DWORD target_pid;
 static char status_text[200];
 static u32 last_drops, bytes_in, bytes_out;
-static char ports_seen[64];
+static char ports_seen[128];
 static char port_desc[120];
+static int npt;                                  /* serial ports seen (pt[] below) */
 static recev_counts rc;
 static char prog_utf8[MAX_PATH * 2];             /* "COM1: 9600 baud, 8N1, hardware handshake" (last settings seen) */
 static u8 *recbuf;
@@ -81,7 +83,7 @@ static void set_status(void)
         if (ports_seen[0]) {
             sb_str(&b, prog_name);
             sb_str(&b, " uses ");
-            sb_str(&b, port_desc[0] ? port_desc : !lstrcmpA(ports_seen, "COM?") ? "a serial port" : ports_seen);
+            sb_str(&b, npt > 1 || !port_desc[0] ? ports_seen : port_desc);
             if (rc.found[0]) sb_str(&b, "; also network/USB/card");
         } else if (rc.found[0]) sb_str(&b, rc.found);
         else {
@@ -113,19 +115,138 @@ static void set_status(void)
 
 /* ---------------- records -> events ---------------- */
 
-static void src_id(char *id, const char *port)
+/* ---------------- the serial ports seen, one per handle ----------------
+ * A port opened while Tick listens has its COM name from the call that opened it.  A port the program
+ * had open before Tick attached is recorded by the hook as "COM?" with its handle; its open record
+ * carries the device's name ("\Device\Serial0"), which the registry turns into "COM1".  When that
+ * name cannot be found out, the port is "unknown (handle 0x1C4)": never another port's name. */
+#define MAXPT 16
+static struct {
+    u32 handle;
+    char name[32];          /* "COM1" or "unknown (handle 0x1C4)" */
+    char id[24];            /* the session source: "com1", "com-h1c4" */
+    char fmt[24];           /* "19200 8N1" */
+    u32 in, out;
+    DWORD t_in, t_out;      /* GetTickCount of the last bytes */
+    int before;             /* opened before Tick attached */
+} pt[MAXPT];
+
+typedef LONG (WINAPI *REGOPENA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
+typedef LONG (WINAPI *REGQUERYA)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+typedef LONG (WINAPI *REGCLOSE)(HKEY);
+
+/* "\Device\Serial0" -> "COM1" from HKLM\HARDWARE\DEVICEMAP\SERIALCOMM; 0 if not listed */
+static int serialcomm_name(const char *dev, char *com, u32 cap)
 {
-    int i;
-    for (i = 0; port[i] && i < 7; i++) id[i] = (char)(port[i] >= 'A' && port[i] <= 'Z' ? port[i] + 32 : port[i]);
-    id[i] = 0;
-    if (!lstrcmpA(id, "com?")) copy_str(id, "com-attached", 16);
+    HMODULE adv;
+    REGOPENA ro;
+    REGQUERYA rq;
+    REGCLOSE rc_;
+    HKEY k;
+    char v[32];
+    DWORD type = 0, n = sizeof v - 1;
+    int ok = 0;
+    if (!dev[0] || !(adv = LoadLibraryA("advapi32.dll"))) return 0;
+    ro = (REGOPENA)(void *)GetProcAddress(adv, "RegOpenKeyExA");
+    rq = (REGQUERYA)(void *)GetProcAddress(adv, "RegQueryValueExA");
+    rc_ = (REGCLOSE)(void *)GetProcAddress(adv, "RegCloseKey");
+    if (ro && rq && rc_ && ro(HKEY_LOCAL_MACHINE, "HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ, &k) == 0) {
+        if (rq(k, dev, 0, &type, (LPBYTE)v, &n) == 0 && type == REG_SZ && n > 3) {
+            v[n < sizeof v ? n : sizeof v - 1] = 0;
+            if ((v[0] | 32) == 'c' && (v[1] | 32) == 'o' && (v[2] | 32) == 'm') { copy_str(com, v, cap); ok = 1; }
+        }
+        rc_(k);
+    }
+    return ok;
 }
 
-static void ensure_source(const char *port)
+static void hex_upper(char *out, u32 v)
 {
-    char id[16];
+    static const char d[] = "0123456789ABCDEF";
+    char t[9];
+    int n = 0, i = 0;
+    do { t[n++] = d[v & 15]; v >>= 4; } while (v && n < 8);
+    while (n) out[i++] = t[--n];
+    out[i] = 0;
+}
+
+static int port_slot(u32 handle, const char *name, int before)
+{
+    int i, j;
+    char hx[12];
+    for (i = 0; i < npt; i++)
+        if (pt[i].handle == handle && !lstrcmpA(pt[i].name, name)) return i;
+    for (i = 0; i < npt; i++)                       /* the same port opened again: same source */
+        if (!lstrcmpA(pt[i].name, name) && name[0] == 'C') { pt[i].handle = handle; pt[i].before = before; return i; }
+    if (npt >= MAXPT) return -1;
+    i = npt++;
+    memset(&pt[i], 0, sizeof pt[i]);
+    pt[i].handle = handle;
+    pt[i].before = before;
+    copy_str(pt[i].name, name, sizeof pt[i].name);
+    if (name[0] == 'C') {
+        for (j = 0; name[j] && j < (int)sizeof pt[i].id - 1; j++)
+            pt[i].id[j] = (char)(name[j] >= 'A' && name[j] <= 'Z' ? name[j] + 32 : name[j]);
+        pt[i].id[j] = 0;
+    } else {
+        hex_upper(hx, handle);
+        copy_str(pt[i].id, "com-h", sizeof pt[i].id);
+        for (j = 0; hx[j]; j++) hx[j] = (char)(hx[j] >= 'A' ? hx[j] + 32 : hx[j]);
+        lstrcatA(pt[i].id, hx);
+    }
+    return i;
+}
+
+/* the port a record belongs to; open records of ports opened before Tick attached name it */
+static int port_of_record(const ring_rec *r, const u8 *p)
+{
+    int i;
+    if (lstrcmpA(r->port, "COM?")) return port_slot(r->handle, r->port, 0);
+    if (r->type != REC_OPEN)
+        for (i = npt - 1; i >= 0; i--)
+            if (pt[i].handle == r->handle) return i;
+    {
+        char dev[100], name[32], hx[12];
+        u32 k = 0, j = 0;
+        int before = 0;
+        dev[0] = 0;
+        if (r->type == REC_OPEN) {
+            while (k < r->dlen && p[k]) k++;
+            before = k >= 14 && !memcmp(p, "(opened before", 14);
+            for (k++; k < r->dlen && p[k] && j < sizeof dev - 1; k++) dev[j++] = (char)p[k];
+            dev[j] = 0;
+        }
+        if (!serialcomm_name(dev, name, sizeof name)) {
+            hex_upper(hx, r->handle);
+            copy_str(name, "unknown (handle 0x", sizeof name);
+            lstrcatA(name, hx);
+            lstrcatA(name, ")");
+        }
+        return port_slot(r->handle, name, before);
+    }
+}
+
+int listener_ports(tick_port *out, int max)
+{
+    int i, n = 0;
+    lock();
+    for (i = 0; i < npt && n < max; i++, n++) {
+        copy_str(out[n].name, pt[i].name, sizeof out[n].name);
+        copy_str(out[n].fmt, pt[i].fmt, sizeof out[n].fmt);
+        out[n].in = pt[i].in;
+        out[n].out = pt[i].out;
+        out[n].t_in = pt[i].t_in;
+        out[n].t_out = pt[i].t_out;
+        out[n].before = pt[i].before;
+    }
+    unlock();
+    return n;
+}
+
+static void ensure_source(int slot)
+{
+    const char *id = pt[slot].id, *port = pt[slot].name;
     sbuf b, u;
-    src_id(id, port);
     if (session_has_source(id)) return;
     sb_init(&b, 200);
     sb_init(&u, 64);
@@ -143,6 +264,8 @@ static void ensure_source(const char *port)
         sb_json(&b, l.p, l.len);
         sb_free(&l);
     }
+    sb_str(&b, ", \"port\": ");
+    sb_jsonz(&b, port);
     sb_str(&b, ", \"process\": ");
     sb_json(&b, u.p ? u.p : "", u.len);
     sb_putc(&b, '}');
@@ -154,10 +277,21 @@ static void ensure_source(const char *port)
         for (i = 0; i + lstrlenA(port) <= n; i++)
             if (!memcmp(ports_seen + i, port, (u32)lstrlenA(port))) found = 1;
         if (!found) {
-            if (n) lstrcatA(ports_seen, " ");
+            if (n) lstrcatA(ports_seen, ", ");
             lstrcatA(ports_seen, port);
         }
     }
+}
+
+/* ,"src":"com1","port":"COM1","handle":"0x1C4   (the caller closes the string) */
+static void put_src(sbuf *b, const char *id, const char *port, const char *hx)
+{
+    sb_str(b, ",\"src\":\"");
+    sb_str(b, id);
+    sb_str(b, "\",\"port\":\"");
+    sb_str(b, port);
+    sb_str(b, "\",\"handle\":\"0x");
+    sb_str(b, hx);
 }
 
 static const char *call_name(u32 type, u32 c)
@@ -178,7 +312,8 @@ static void record_to_event(const ring_rec *r, const u8 *p)
 {
     const char *port;
     sbuf b;
-    char id[16];
+    char id[24], hx[12];
+    int slot;
     u64 t = (r->flags & RECF_QPC) ? clock_qpc_to_us(r->t) : clock_ft_to_us(r->t);
     if (recev_net(r, p, t, 0, prog_utf8, &rc) || recev_usb(r, p, t, 0, prog_utf8, &rc)) return;
     sb_init(&b, 256 + r->dlen * 2);
@@ -191,38 +326,49 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         return;
     }
     if (!r->port[0]) { sb_free(&b); return; }
-    /* a port the program opened before Tick listened: the hook calls it "COM?"; the finder may know its name */
-    if (!lstrcmpA(r->port, "COM?") && port_hint[0]) port = port_hint;
-    else port = r->port;
-    ensure_source(port);
-    src_id(id, port);
+    if ((slot = port_of_record(r, p)) < 0) { sb_free(&b); return; }
+    port = pt[slot].name;
+    ensure_source(slot);
+    copy_str(id, pt[slot].id, sizeof id);
+    hex_upper(hx, r->handle);
     switch (r->type) {
     case REC_OPEN:
         ev_begin(&b, t, "open");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, "\",\"path\":");
-        sb_json(&b, (const char *)p, r->dlen);
+        {
+            u32 k = 0;
+            while (k < r->dlen && p[k]) k++;
+            sb_json(&b, (const char *)p, k);
+            if (k + 1 < r->dlen) { sb_str(&b, ",\"device\":"); sb_json(&b, (const char *)p + k + 1, r->dlen - k - 1); }
+        }
         sb_str(&b, r->a ? ",\"ok\":true" : ",\"ok\":false");
         if (!r->a) { sb_str(&b, ",\"error\":"); sb_u32(&b, r->b); }
         if (r->c & FILE_FLAG_OVERLAPPED) sb_str(&b, ",\"overlapped\":true");
         break;
     case REC_CLOSE:
         ev_begin(&b, t, "close");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id); sb_putc(&b, '"');
+        put_src(&b, id, port, hx); sb_putc(&b, '"');
         break;
     case REC_READ:
     case REC_WRITE:
         ev_begin(&b, t, "data");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, r->type == REC_READ ? "\",\"dir\":\"in\",\"hex\":\"" : "\",\"dir\":\"out\",\"hex\":\"");
         sb_hexbytes(&b, p, r->dlen);
         sb_str(&b, "\",\"call\":\"");
         sb_str(&b, call_name(r->type, r->c));
         sb_str(&b, "\",\"n\":");
         sb_u32(&b, r->dlen);
-        if (r->type == REC_READ) { sb_str(&b, ",\"req\":"); sb_u32(&b, r->a); bytes_in += r->dlen; }
-        else {
+        if (r->type == REC_READ) {
+            sb_str(&b, ",\"req\":"); sb_u32(&b, r->a);
+            bytes_in += r->dlen;
+            pt[slot].in += r->dlen;
+            pt[slot].t_in = GetTickCount();
+        } else {
             bytes_out += r->dlen;
+            pt[slot].out += r->dlen;
+            pt[slot].t_out = GetTickCount();
             if (r->b == 0xffffffffu) sb_str(&b, ",\"pending\":true");
             else if (r->b != r->dlen) { sb_str(&b, ",\"written\":"); sb_u32(&b, r->b); }
         }
@@ -234,7 +380,7 @@ static void record_to_event(const ring_rec *r, const u8 *p)
             static const char *dtr[4] = {"off", "on", "handshake", "?"};
             static const char par[5] = {'N', 'O', 'E', 'M', 'S'};
             ev_begin(&b, t, "config");
-            sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+            put_src(&b, id, port, hx);
             sb_str(&b, "\",\"call\":\"SetCommState\",\"baud\":"); sb_u32(&b, d->BaudRate);
             sb_str(&b, ",\"bits\":"); sb_u32(&b, d->ByteSize);
             sb_str(&b, ",\"parity\":\""); sb_putc(&b, d->Parity < 5 ? par[d->Parity] : '?');
@@ -254,8 +400,19 @@ static void record_to_event(const ring_rec *r, const u8 *p)
             if (r->a) {                                     /* plain words for the window */
                 sbuf w;
                 sb_init(&w, 120);
-                sb_str(&w, !lstrcmpA(port, "COM?") ? "serial port" : port);
+                sb_str(&w, port);
                 sb_str(&w, ": ");
+                {
+                    sbuf f;
+                    sb_init(&f, 24);
+                    sb_u32(&f, d->BaudRate);
+                    sb_putc(&f, ' ');
+                    sb_u32(&f, d->ByteSize);
+                    sb_putc(&f, d->Parity < 5 ? par[d->Parity] : '?');
+                    sb_str(&f, d->StopBits == 0 ? "1" : d->StopBits == 1 ? "1.5" : "2");
+                    copy_str(pt[slot].fmt, f.p ? f.p : "", sizeof pt[slot].fmt);
+                    sb_free(&f);
+                }
                 sb_u32(&w, d->BaudRate);
                 sb_str(&w, " baud, ");
                 sb_u32(&w, d->ByteSize);
@@ -275,7 +432,7 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         if (r->dlen >= sizeof(COMMTIMEOUTS)) {
             const COMMTIMEOUTS *c = (const COMMTIMEOUTS *)p;
             ev_begin(&b, t, "config");
-            sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+            put_src(&b, id, port, hx);
             sb_str(&b, "\",\"call\":\"SetCommTimeouts\",\"timeouts\":{\"read_interval\":");
             sb_u32(&b, c->ReadIntervalTimeout);
             sb_str(&b, ",\"read_total_multiplier\":"); sb_u32(&b, c->ReadTotalTimeoutMultiplier);
@@ -287,7 +444,7 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         break;
     case REC_ESCAPE:
         ev_begin(&b, t, "config");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, r->a == SETBREAK || r->a == CLRBREAK ? "\",\"call\":\"SetCommBreak\"" : "\",\"call\":\"EscapeCommFunction\"");
         switch (r->a) {
         case SETDTR: put_onoff(&b, "dtr", 1); break;
@@ -304,18 +461,18 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         break;
     case REC_PURGE:
         ev_begin(&b, t, "call");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, "\",\"call\":\"PurgeComm\",\"flags\":\"0x"); sb_hex32(&b, r->a, 2); sb_putc(&b, '"');
         break;
     case REC_SETUP:
         ev_begin(&b, t, "call");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, "\",\"call\":\"SetupComm\",\"in_queue\":"); sb_u32(&b, r->a);
         sb_str(&b, ",\"out_queue\":"); sb_u32(&b, r->b);
         break;
     case REC_IOCTL:
         ev_begin(&b, t, "call");
-        sb_str(&b, ",\"src\":\""); sb_str(&b, id);
+        put_src(&b, id, port, hx);
         sb_str(&b, "\",\"call\":\"DeviceIoControl\",\"code\":\"0x"); sb_hex32(&b, r->a, 8);
         sb_str(&b, "\",\"in\":\"");
         sb_hexbytes(&b, p, r->b <= r->dlen ? r->b : 0);
@@ -639,6 +796,7 @@ static int make_ring(DWORD pid, int mode)
     bytes_in = bytes_out = 0;
     ports_seen[0] = 0;
     port_desc[0] = 0;
+    npt = 0;
     if (!recbuf) recbuf = rt_alloc(RING_MAXREC + 256);
     return recbuf != 0;
 }

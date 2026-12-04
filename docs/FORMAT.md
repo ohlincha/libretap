@@ -189,8 +189,13 @@ Tick session details (Tick 0.2; `recorder` is `"Tick 0.2.0"`, or `"TickEyes 0.4.
   `"program-windows"`: only the vendor program's visible top-level windows (dialogs included) are in the pictures,
   everything else is black (0,0,0); `tick.capture_process` then names that program (`""` while none is chosen:
   pictures are all black). Changes of the chosen program are also noted as `status` events. Folder name: `YYYYMMDD-HHMMSS-<computer name in lowercase>`.
-- `api-serial` source ids are the port in lowercase (`com1`); `com-attached` for a port that was already open when
-  Tick attached to a running program (its name is then unknown).
+- `api-serial` source ids are the port in lowercase (`com1`), one source per port. Since Tick 0.9.3 each source has
+  `port` (`"COM1"`), and every `open`, `config`, `call`, `close` and `data` event carries `port` and `handle`
+  (`"0x1C4"`, the program's handle). A port that was already open when Tick attached is named from its device
+  (`\Device\Serial0` → `COM1` through `HKLM\HARDWARE\DEVICEMAP\SERIALCOMM`; its `open` event has `device`); when
+  that cannot be found out it is `"unknown (handle 0x1C4)"`, source id `com-h1c4`, never another port's name.
+  Tick 0.9.2 and older: `com-attached`, or the name the finder gave, for every such port together, and no
+  `handle` in the events (two ports opened before Tick attached cannot be told apart afterwards).
 - `data`: `call` is `ReadFile`, `WriteFile`, `GetOverlappedResult` (an overlapped read completed),
   `ReadFile (overlapped, seen late)` (completion noticed only when the program reused its OVERLAPPED; `t` is late)
   or `TransmitCommChar`. Reads add `req` (bytes asked for); reads that return 0 bytes are not recorded. Writes are

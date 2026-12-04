@@ -34,7 +34,16 @@ DWORD listener_pid(void);               /* process listened to, 0 if none */
 const char *listener_program(void);     /* its exe name */
 int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
 int listener_extract_to(int id, const char *name, const char *dir, char *path);   /* -> dir\name (dir ends with \) */
-void listener_port_hint(const char *port);  /* finder.c, before attach_process: "COM1" or "" */
+void listener_port_hint(const char *port);
+/* the serial ports recorded so far, for the window's list (one per port the program has open) */
+typedef struct {
+    char name[32];          /* "COM1", or "unknown (handle 0x1C4)" */
+    char fmt[24];           /* "19200 8N1", "" until known */
+    u32 in, out;            /* bytes received, sent */
+    DWORD t_in, t_out;      /* GetTickCount of the last bytes (0: none yet) */
+    int before;             /* opened before Tick attached: its start-up was missed */
+} tick_port;
+int listener_ports(tick_port *out, int max);  /* finder.c, before attach_process: "COM1" or "" */
 /* finder.c, before attach_process: the program's open handle to an interface card's device and its
  * name ("\Device\Name"); the hook records that handle's calls (0, "": none) */
 void listener_device_hint(u32 handle, const char *name);

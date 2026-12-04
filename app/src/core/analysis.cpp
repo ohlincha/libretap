@@ -56,7 +56,10 @@ QString linkOf(const Session& s, const Event& e) {
         const QString dev = e.str("dev");
         return QStringLiteral("usb ") + (dev.isEmpty() ? QStringLiteral("address %1").arg(e.o.value(QStringLiteral("addr")).toInt()) : dev);
     }
-    if (kind == QLatin1String("api-serial")) return src.value(QStringLiteral("label")).toString(e.src).section(QLatin1Char(' '), 0, 0);
+    // Tick 0.9.3 names each port ("COM1", "unknown (handle 0x1C4)"); older sessions only in the label
+    if (kind == QLatin1String("api-serial"))
+        return src.contains(QStringLiteral("port")) ? src.value(QStringLiteral("port")).toString()
+                                                     : src.value(QStringLiteral("label")).toString(e.src).section(QLatin1Char(' '), 0, 0);
     return e.src;
 }
 }  // namespace
