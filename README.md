@@ -89,6 +89,21 @@ Capturing network traffic needs permission, so the installers set it up (this ch
 The serial tap and the USB sniffer need no special rights on Windows and macOS; on Linux your user must be in the
 `dialout` group (most desktop distributions do this for the first user).
 
+## Install with apt
+
+On Debian 13 and Ubuntu 24.04 the simplest way is the APT repository, which also brings updates with
+`sudo apt upgrade`:
+
+```
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://ohlincha.github.io/apt/ohlincha.gpg -o /etc/apt/keyrings/ohlincha.gpg
+echo "deb [signed-by=/etc/apt/keyrings/ohlincha.gpg] https://ohlincha.github.io/apt trixie main" \
+  | sudo tee /etc/apt/sources.list.d/ohlincha.list
+sudo apt update && sudo apt install libretap
+```
+
+On Ubuntu 24.04 write `noble` instead of `trixie`.
+
 ## Build
 
 Qt 6.5+ (Core, Gui, Widgets, SerialPort, Network), CMake, a C++17 compiler; ffmpeg for cameras on Windows/macOS;
