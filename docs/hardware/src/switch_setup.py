@@ -19,7 +19,7 @@ def cabling():
         o.append(text(x, sy + 79, str(i + 1), size=19, weight="bold", fill="#fff" if used else "#666"))
     # devices
     o.append(box(20, 20, 250, 90, "Instrument", "e.g. FTIR bench"))
-    o.append(box(330, 20, 250, 90, "Instrument PC", "vendor software (the vendor software …)"))
+    o.append(box(330, 20, 250, 90, "Instrument PC", "vendor software"))
     o.append(box(690, 20, 290, 90, "Laptop with LibreTap", "listens only"))
     cab = 'stroke="#2f6f6a" stroke-width="6" fill="none" stroke-linecap="round"'
     o.append(f'<path d="M 145 110 C 145 170 {px[1]} 160 {px[1]} {sy + 50}" {cab}/>')

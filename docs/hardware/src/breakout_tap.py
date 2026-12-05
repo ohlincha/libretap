@@ -113,7 +113,7 @@ reaches a header pin. Plugs X and Y have short jumper leads instead of fixed wir
 <ul>
 <li><b>Shimadzu UV-2101PC:</b> the leads sat on two silent pins. The protocol (9600 7O1) was later recorded on the PC
 with Tick, but the tap never saw it. Its cable uses a non-standard pinout.</li>
-<li><b>FTIR bench:</b> the vendor software talks to the bench through a vendor interface card over the grey cable to the
+<li><b>FTIR bench:</b> the vendor software talks to the bench through an interface card over the grey cable to the
 bench's <code>I/O</code> D-sub. Pins 2/3 gave only <code>0xFF</code>, so the signals are on other pins, or are not
 RS-232 at all.</li>
 </ul>
@@ -140,7 +140,7 @@ It finds ground and the signal pins in minutes and tests the build.</td></tr>
 </table>
 <p><b>Tools:</b> as for the serial tap: iron with stand, rosin-core solder, stripper or knife, side cutters, helping
 hand, masking tape and a pen.</p>
-<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the vendor: a logic analyser with
+<p><b>Already have:</b> the two USB–RS-232 adapters, LibreTap 0.1.8 or later on the laptop. For the FTIR bench: a logic analyser with
 analogue inputs and ±25 V tolerance, e.g. Saleae Logic 8 (cheap 0–5 V clones are damaged by RS-232).</p>
 <div class="note">Soldering basics, joint pictures and the DB-9 solder-side pin drawings are in the serial-tap build
 guide (pages 3–4); the same rules apply here.</div>
@@ -248,14 +248,14 @@ not RS-232. Move it; don't record noise.</div>
 listener to build. Saleae Logic 8 (inputs tolerate ±25 V; each channel also records an analogue trace), with its
 software Logic 2 on the laptop.</p>
 <ol class="steps">
-<li>Breakout between the grey cable and the bench's <code>I/O</code> socket. the vendor software closed while plugging, then started
+<li>Breakout between the grey cable and the bench's <code>I/O</code> socket. The vendor software closed while plugging, then started
 again: it must still reach the bench.</li>
 <li>The analyser's ground lead on the ground pin (step 4). Laptop on battery.</li>
 <li>Channels 0–7 on header pins 1–4 and 6–9 (one each; pin 5 is ground). In Logic 2 enable the analogue view for
 every channel, set the digital threshold to 1.8 V, and record about 10 s.</li>
 <li>While watching, make the vendor software talk: check the instrument status, or start a short measurement.</li>
-<li>For each pin, note: idle level, low and high level, the shortest pulse (one bit), whether it moves only when the vendor software
-acts or all the time (a clock does). Take a screenshot of each active pin.</li>
+<li>For each pin, note: idle level, low and high level, the shortest pulse (one bit), whether it moves only when the
+software acts or all the time (a clock does). Take a screenshot of each active pin.</li>
 <li>Look for pairs that move as mirror images of each other (one goes up exactly when the other goes down): that is a
 differential pair. The analogue traces show it directly.</li>
 </ol>

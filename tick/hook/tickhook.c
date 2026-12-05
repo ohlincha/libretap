@@ -915,8 +915,7 @@ static int WINAPI hk_closesocket(SOCKET s)
  * 1. An OpenSSL DLL (ssleay32.dll / libssl32.dll for 0.9.8-1.0.2, libssl-1_1*.dll, libssl-3*.dll: any module
  *    exporting SSL_read, SSL_write and SSL_get_fd): the program's imports of SSL_read, SSL_write, SSL_read_ex,
  *    SSL_write_ex, SSL_connect, SSL_do_handshake and SSL_free are patched like the Winsock ones.
- * 2. OpenSSL 0.9.8/1.0.x compiled into a module (vendor software 7.8: VENDOR.DLL carries OpenSSL 1.0.1j and exports
- *    none of it): SSL_read/SSL_write/SSL_connect/SSL_free call through the protocol tables (SSL_METHOD: int
+ * 2. OpenSSL 0.9.8/1.0.x compiled into a module (which exports none of it): SSL_read/SSL_write/SSL_connect/SSL_free call through the protocol tables (SSL_METHOD: int
  *    version 0x0300-0x0303, then 28 pointers, all into the module's code except the 25th, which points to
  *    data).  In a module that contains "TLSv1 part of OpenSSL" Tick looks for tables of exactly that shape in the
  *    read-only data and replaces their read, write, connect and free pointers (one aligned pointer write
@@ -1296,9 +1295,8 @@ static void ssl_tables(u8 *base, const char *name)
                                   "its TLS traffic is recorded encrypted only");
 }
 
-/* Reading all of a module's data costs time (pages come in from disk; the vendor software loads some 200 DLLs, 500 MB), so
- * only these are searched for OpenSSL inside: names with "ssl", "tls", "eay" or "crypt" in them (a vendor's
- * VENDOR.DLL), and modules that use Winsock themselves with at most 8 MB of data (OpenSSL linked into the
+/* Reading all of a module's data costs time (pages come in from disk; a large program may load hundreds of DLLs), so
+ * only these are searched for OpenSSL inside: names with "ssl", "tls", "eay" or "crypt" in them, and modules that use Winsock themselves with at most 8 MB of data (OpenSSL linked into the
  * program or into its network DLL). */
 static int name_has(const char *n, const char *w)
 {

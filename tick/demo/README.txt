@@ -27,7 +27,7 @@ It prints what it listens on; Ctrl-C stops it.
 Network: in DemoMeter (in the VM), Connection "Network", address = the host
 as seen from the VM (VirtualBox with NAT networking: 10.0.2.2), Connect.
 
-Serial (tests Tick's COM-port listener, as with the vendor software): give the VM a COM1
+Serial (tests Tick's COM-port listener): give the VM a COM1
 connected to demo-instrument, then choose "COM1, 9600 baud" in DemoMeter.
   VirtualBox: Settings > Serial Ports > Port 1: Enable, Port Mode "TCP",
               "Connect to existing pipe/socket" ticked, Path/Address

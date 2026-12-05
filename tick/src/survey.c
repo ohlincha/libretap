@@ -600,7 +600,7 @@ static int hint_of(const char *base)
         if (h[0] == '(') continue;
         if (h[n - 4] == '.' ? ieq(base, h) : ipre(base, h)) return i;
     }
-    for (q = base; *q; q++)         /* e.g. a vendor's VENDOR.DLL, which carries OpenSSL 1.0.1 inside */
+    for (q = base; *q; q++)         /* e.g. a vendor DLL that carries OpenSSL inside */
         if ((q[0] | 32) == 's' && (q[1] | 32) == 's' && (q[2] | 32) == 'l')
             for (i = 0; hints[i].name; i++) if (!strcmp(hints[i].name, "(ssl)")) return i;
     return -1;

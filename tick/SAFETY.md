@@ -183,18 +183,15 @@ decryption (see the README, *TLS*). This is part of **Network**: untick Network 
 hold: the real function runs first, the program gets its result, data and error unchanged, nothing waits, nothing
 is sent; Tick does not read, store or change keys or certificates, and does not change whether the program
 accepts the other side's certificate. What changes in the program: for an OpenSSL DLL, the program's import
-slots for `SSL_read`, `SSL_write` and a few more (as for Winsock); for OpenSSL built into a vendor DLL (the vendor software's
-`VENDOR.DLL`), four pointers in each of OpenSSL's protocol tables in that DLL's memory, found by their exact shape
+slots for `SSL_read`, `SSL_write` and a few more (as for Winsock); for OpenSSL built into a vendor DLL, four pointers in each of OpenSSL's protocol tables in that DLL's memory, found by their exact shape
 (a version number followed by 28 pointers into the DLL); nothing on disk. A wrong match there would send a call to
-the wrong place, so the shape check is strict; it found exactly the 15 tables in the vendor software's `VENDOR.DLL` and in
+the wrong place, so the shape check is strict; it found exactly the 15 tables in
 OpenSSL's own `ssleay32.dll` (checked against a separate reading of the files), and none in `libeay32.dll`. Searching a DLL for OpenSSL reads all of its data once, which
 can take seconds on an old PC: only DLLs whose names suggest it and small Winsock users are searched.
 **Privacy:** the plaintext is exactly what the encryption was protecting. Sessions recorded with Network may now
 contain passwords, user names or patient/sample data that the program sends over TLS; do not share such a
 session. *Tested:* under Wine with a test program and OpenSSL 1.0.1e (the test program finished all its exchanges
-normally), and the vendor software on Windows 10 in a virtual machine started from Tick (tables found, the vendor software ran normally, but
-no TLS connection: the vendor software refuses to connect without the instrument licence). **Not tested** with a real instrument or any
-real TLS instrument.
+normally). **Not tested** with a real TLS instrument.
 
 ## Tick for Linux
 
@@ -246,7 +243,7 @@ program went on). Not tested on a real old Linux instrument PC.
 | Real vendor program, real instrument (Tick 0.7.0, serial) | yes: Windows 2000 SP4 (DOS program via NTVDM, recorded cleanly), Windows 7 64-bit (instrument server found and recorded), Windows XP SP3 (no serial port in use: nothing attached, correct) |
 | Interface card finding and recording (Tick 0.8.0) | Wine (test device); real Windows in VirtualBox: see the README; **no real card** |
 | Find out: read-only survey, recommendation (Tick 0.8.1) | Wine; real Windows XP SP1 and 10 in VirtualBox with test programs; no real instrument PC |
-| TLS decrypted, OpenSSL DLL and OpenSSL inside a DLL (Tick 0.9.0) | Wine (32-bit test program, OpenSSL 1.0.1e); the vendor software on Windows 10 in VirtualBox: tables found, the vendor software unaffected, no TLS traffic (licence); no real instrument |
+| TLS decrypted, OpenSSL DLL and OpenSSL inside a DLL (Tick 0.9.0) | Wine (32-bit test program, OpenSSL 1.0.1e); no real instrument |
 | Windows 95/98 | no |
 | Slow PC (Pentium II) | no |
 

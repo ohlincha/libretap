@@ -17,7 +17,7 @@ software and records what happens there into a session folder that LibreTap open
 - **marks** (with a note) and **sync** presses, and the title of the active window.
 
 Not sure how the instrument is connected? Press **Find out...** first: Tick looks (only looks) at what every
-program holds for 20 s and says which box to tick, e.g. "VENDOR.EXE holds \Device\XYZ (driver xyz.sys, vendor):
+program holds for 20 s and says which box to tick, e.g. "VENDOR.EXE holds \Device\XYZ (driver xyz.sys):
 tick Interface card and press Record" (see *Find out* below).
 
 ![Tick recording (under Wine)](docs/tick-window.png)
@@ -49,7 +49,7 @@ release, not from an old stick.
 2. Tick how the instrument is connected: **Serial** (on by default), **USB**, **Network** or **Interface card**
    (more than one is fine; none = screen only). Tick remembers the choice in `Tick.ini`. *Interface card* is for
    instruments wired to a card inside the PC (or another device of the vendor's own driver) instead of a COM
-   port: e.g. an FTIR bench on a vendor interface card. Look in Device Manager: if the vendor program uses no COM
+   port: e.g. an FTIR bench on the vendor's interface card. Look in Device Manager: if the vendor program uses no COM
    port and the instrument's cable goes into a card, tick this. **Not sure?** Press **Find out...** (below): it
    tells you which box to tick.
 3. Press **Record**. Tick records the screen into `TickSessions\` next to `Tick.exe`; the window shows the
@@ -93,7 +93,7 @@ and press Record; (2) you do not: press **Find out...** and Tick tells you.
 2. A window then shows the report, and it is saved as `TickSessions\<date-time-PC>-survey.txt` next to Tick.exe.
    It starts with a plain recommendation, the best first:
    - "UVWINLAB.EXE holds COM1: tick Serial and press Record."
-   - "VENDOR.EXE holds \Device\XYZ (driver xyz.sys, vendor): tick Interface card and press Record."
+   - "VENDOR.EXE holds \Device\XYZ (driver xyz.sys): tick Interface card and press Record."
    - "VENDOR.EXE holds the USB device ... : tick USB, then Settings... > Start a program... and choose VENDOR.EXE."
    - "VENDOR.EXE talks TCP to 10.10.0.1:8443: use the mirroring switch / Network ..." (if the connection is
      probably encrypted, TLS, it says so: a mirror then shows who talks when and how much, not what is said; if
@@ -136,8 +136,7 @@ The session format is described in [../docs/FORMAT.md](../docs/FORMAT.md).
 
 ## TLS: encrypted connections, decrypted (Tick 0.9)
 
-Some instruments talk HTTPS (TLS) to their program, e.g. a handheld instrument (the vendor software, TLS 1.0 to
-10.10.0.1:8443). A mirroring switch then shows only who talks when and how much. When Tick listens to such a
+Some instruments talk HTTPS (TLS) to their program (e.g. TLS 1.0 to 10.10.0.1:8443). A mirroring switch then shows only who talks when and how much. When Tick listens to such a
 program with **Network** ticked (in practice: *Settings... > Start a program...*, or *Pick window*), it records
 each TLS connection twice: as before, the encrypted bytes on the socket (source `net`), and what the program
 writes into and reads out of OpenSSL, before encryption and after decryption (source `tls`, *TLS decrypted*,
@@ -148,13 +147,12 @@ connections `t1`, `t2`, ... with the socket's addresses). The window then says "
   any DLL exporting `SSL_read`, `SSL_write` and `SSL_get_fd`. Tick patches the program's imports of `SSL_read`,
   `SSL_write`, `SSL_read_ex`, `SSL_write_ex`, `SSL_connect`, `SSL_do_handshake` and `SSL_free` (and
   `GetProcAddress` for them), like the Winsock ones.
-- **OpenSSL 0.9.8-1.0.2 built into another DLL**, as in the vendor software, whose `VENDOR.DLL` carries OpenSSL 1.0.1j and
-  exports none of it. Its `SSL_read`/`SSL_write`/`SSL_connect`/`SSL_free` call through OpenSSL's protocol tables
+- **OpenSSL 0.9.8-1.0.2 built into another DLL**, which carries OpenSSL and exports none of it. Its `SSL_read`/`SSL_write`/`SSL_connect`/`SSL_free` call through OpenSSL's protocol tables
   (`SSL_METHOD`: a version 0x0300-0x0303 followed by 28 pointers, all into the DLL's code except one into its
   data). In a DLL that contains "TLSv1 part of OpenSSL" Tick looks for tables of exactly that shape and replaces their
   read, write, connect and free pointers (one aligned pointer write each). Only DLLs with "ssl", "tls", "eay" or
   "crypt" in their names, and programs or DLLs that use Winsock themselves with at most 8 MB of data, are searched
-  (reading every DLL would hold a big program like the vendor software up for minutes); Windows' own DLLs never. The session's first lines say what was
+  (reading every DLL would hold a big program up for minutes); Windows' own DLLs never. The session's first lines say what was
   found ("TLS: OpenSSL built into VENDOR.DLL: 15 protocol tables found ...").
 
 Not covered: OpenSSL 1.1 or 3 built into a program (no exports, different tables), other TLS libraries (Windows'
@@ -337,18 +335,16 @@ settings, sent/received lights and counts, and "Restart the instrument program t
 port was already open) is drawn with Windows 95/2000 functions only.
 
 Tick 0.9.0 (2026-12-02), *TLS decrypted*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-tls.sh`) a 32-bit
-test program talking TLS to a local server through OpenSSL 1.0.1e DLLs (`ssleay32.dll`/`libeay32.dll`, the copy
-the vendor software ships; not in this repository, `TICK_TEST_OPENSSL_DIR`), three ways: through its import table, through
+test program talking TLS to a local server through OpenSSL 1.0.1e DLLs (`ssleay32.dll`/`libeay32.dll`; not in
+this repository, `TICK_TEST_OPENSSL_DIR`), three ways: through its import table, through
 `GetProcAddress`, and through the protocol tables only (as for OpenSSL built into a vendor DLL; test setting
 `TICK_TEST_SSL=static`). All three: the plaintext both ways in order and exactly once (three short lines each
 way and a 20 kB message), as `t1` with the socket's addresses, open first and close last, the encrypted bytes
-in `net` too, and the test program finished normally. The serial and network tests still pass. Real Windows 10
-(VirtualBox) with the vendor software started from Tick: the session says "OpenSSL DLL SSLEAY32.dll found" and "OpenSSL
-built into VENDOR.DLL: 15 protocol tables found", and the vendor software ran normally. A first version searched every DLL the vendor software
-loads for OpenSSL and held the vendor software up for minutes while some 500 MB came in from disk; only DLLs with "ssl", "tls",
-"eay" or "crypt" in their names and Winsock users with at most 8 MB of data are searched now.
-**Not tested:** decrypted traffic from the vendor software itself (without the instrument licence the vendor software refuses to connect, "Unknown
-Device", before sending anything, so no TLS connection could be made in the VM), a real instrument, OpenSSL 1.1/3 DLLs,
+in `net` too, and the test program finished normally. The serial and network tests still pass. A first version
+searched every DLL a large program loads for OpenSSL and held it up for minutes while hundreds of MB came in from
+disk; only DLLs with "ssl", "tls", "eay" or "crypt" in their names and Winsock users with at most 8 MB of data are
+searched now.
+**Not tested:** a real TLS instrument, OpenSSL 1.1/3 DLLs,
 64-bit programs, a handshake that fails (recorded as a failed `open` when the program frees the connection),
 Windows XP/2000.
 
@@ -375,8 +371,8 @@ says it is not available).
 - Windows 7 64-bit, PerkinElmer software for a Lambda 750: Tick found `MSLambdaServer.exe` (the vendor's
   instrument server, not its window) on COM1 and recorded both directions, matching a serial tap on the same
   cable.
-- Windows XP SP3, vendor software for an FTIR bench: the finder looked at all 16,540 handles and rightly found no
-  program with a serial port: the vendor software drives that bench through a vendor interface card. That is what *Interface
+- Windows XP SP3, software for an FTIR bench: the finder looked at all 16,540 handles and rightly found no
+  program with a serial port: that bench is driven through an interface card. That is what *Interface
   card* (0.8.0) is for; it has not been run there yet.
 
 Tick 0.8.0 (2026-11-30), *Interface card*: under Wine (Windows 7 mode, Xvfb; `tests/wine-test-card.sh`) a 32-
@@ -391,8 +387,8 @@ setting with the null device): a 32-bit program found and recorded; the 64-bit p
 Windows 11 64-bit with WithSecure Elements: its DeepGuard blocked TickHelper64.exe ("Exploit:W32/
 ShellCodeInjection.A!DeepGuard"), so Tick could not look for programs there at all; Tick now says so with
 Windows' error number. Expect the same with other behaviour-based security products on 64-bit Windows.
-**Not yet run with a real interface card or with the vendor software.** Whether the vendor card's data passes through calls
-Tick sees (reads, I/O controls) or through memory the driver shares with the vendor software is not known until it is.
+**Not yet run with a real interface card.** Whether a card's data passes through calls Tick sees (reads, I/O
+controls) or through memory the driver shares with the program is not known until it is.
 
 Tick 0.7.0 (2026-11-29), the new window (Serial/USB/Network boxes, Record, *Start a program...* moved to
 Settings): under Wine (Windows 7 mode, Xvfb) the window and the Settings dialog were looked at, the boxes are

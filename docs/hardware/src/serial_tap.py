@@ -352,7 +352,7 @@ ribbon and fix X and Y to it with a cable tie just behind the hood, so no pull r
 <h2 style="margin-top:6mm">7. Use it at the instrument</h2>
 <figure>{at_instrument()}<figcaption>Figure 9. The tap inserted between the PC and the instrument cable.</figcaption></figure>
 <ol class="steps">
-<li>Close the vendor software (the vendor software, …).</li>
+<li>Close the vendor software.</li>
 <li>Unplug the instrument cable from the PC's COM port. Plug the tap's female end onto the COM port and the instrument
 cable into the tap's male end.</li>
 <li>Plug X and Y onto the two USB–RS-232 adapters, and the adapters into the laptop. Run the laptop on battery
