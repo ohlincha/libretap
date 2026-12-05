@@ -102,3 +102,5 @@ Recordings go to `~/LibreTap` (change under Advanced…, or `$LIBRETAP_HOME`). T
 pictures: see [docs/FORMAT.md](docs/FORMAT.md).
 
 MIT licence (app/LICENSE).
+
+Not affiliated with or endorsed by any instrument manufacturer; product names are used only to state compatibility.
