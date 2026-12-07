@@ -198,7 +198,7 @@ jobs:
           lipo -create ff-arm/ffmpeg ff-x86/ffmpeg -output "$APP/Contents/MacOS/ffmpeg"; chmod +x "$APP/Contents/MacOS/ffmpeg"
           { echo "ffmpeg in Contents/MacOS: static builds from https://ffmpeg.martin-riedl.de (FFmpeg 9.1),"
             echo "licensed under the GNU GPL version 3 or later (below); sources at https://ffmpeg.org/download.html"
-            echo; curl -fsSL https://www.gnu.org/licenses/gpl-3.0.txt; } > "$APP/Contents/Resources/ffmpeg-LICENSE.txt"
+            echo; cat packaging/macos/gpl-3.0.txt; } > "$APP/Contents/Resources/ffmpeg-LICENSE.txt"
           cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.dylib" "$APP/Contents/PlugIns/platforms/"
           install_name_tool -add_rpath @loader_path/../../Frameworks "$APP/Contents/PlugIns/platforms/libqoffscreen.dylib"
           codesign --force --deep --sign - "$APP"
