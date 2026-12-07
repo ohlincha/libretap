@@ -294,6 +294,9 @@ jobs:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release.result == 'success' }}
     needs: release
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: /   # no checkout here: the workflow's default folder (app) does not exist
     steps:
       - name: Start the APT rebuild
         env:
