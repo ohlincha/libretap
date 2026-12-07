@@ -51,6 +51,13 @@ static HWND wait_dialog(const char *title)
     return 0;
 }
 
+static int width_arg(const char *s)
+{
+    int v = 0;
+    while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+    return v;
+}
+
 static int ctl_main(int argc, char **argv)
 {
     HWND w = FindWindowA("TickRecorder", NULL);
@@ -146,6 +153,12 @@ static int ctl_main(int argc, char **argv)
         if (!r) { printf("no Find out report window\n"); return 1; }
         GetWindowTextA(r, t, sizeof t);
         printf("report window: %s\n", t);
+    } else if (!strcmp(argv[1], "width") && argc > 2) {   /* resize Tick's window to WIDTH px (it widens only) */
+        RECT r;
+        GetWindowRect(w, &r);
+        SetWindowPos(w, 0, 0, 0, width_arg(argv[2]), r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER);
+        GetWindowRect(w, &r);
+        printf("%ld x %ld\n", r.right - r.left, r.bottom - r.top);
     } else if (!strcmp(argv[1], "sync")) {
         SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_SYNC, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_SYNC));
     } else if (!strcmp(argv[1], "close")) {

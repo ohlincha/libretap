@@ -28,7 +28,7 @@ LDFLAGS := -nostdlib -mwindows -Wl,-e,_TickMain@0 $(OSVER) -Wl,--disable-dynamic
 LIBS := -lkernel32 -luser32 -lgdi32 -lcomdlg32
 DLLFLAGS := -shared -nostdlib -Wl,-e,_DllMain@12 -Wl,--kill-at $(OSVER) -s
 
-SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c
+SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c
 OBJ := $(SRC:src/%.c=$(B)/%.o) $(B)/tick.res.o $(B)/hook.res.o
 SOBJ := $(SRC:src/%.c=$(B)/screen/%.o) $(B)/screen/tick.res.o
 CFLAGS64 := -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
@@ -84,7 +84,7 @@ check: $(B)/Tick.exe test
 test: | $(B)
 	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(B)/test_shortcuts tests/test_shortcuts.c src/lnk.c src/rt.c src/posix/desktop.c
 	rm -rf $(B)/shortcuts && mkdir -p $(B)/shortcuts && $(B)/test_shortcuts $(B)/shortcuts
-	gcc -O2 -Wall -Wextra -o $(B)/test_core tests/test_core.c src/rt.c src/png.c src/diff.c src/ring.c -lpthread
+	gcc -O2 -Wall -Wextra -o $(B)/test_core tests/test_core.c src/rt.c src/png.c src/diff.c src/ring.c src/live.c -lpthread
 	mkdir -p $(B)/testout
 	$(B)/test_core $(B)/testout
 	python3 -I tests/verify_png.py $(B)/testout
@@ -139,7 +139,7 @@ LCC ?= gcc
 LCFLAGS := -O2 -Wall -Wextra -Wno-unused-parameter -Wno-format-truncation -D_FILE_OFFSET_BITS=64
 LSRC := src/posix/tick_linux.c src/posix/capture_x11.c src/posix/x11.c src/posix/listener_posix.c \
         src/posix/gui_x11.c src/posix/programs_posix.c src/posix/desktop.c \
-        src/posix/plat_posix.c src/posix/clock_posix.c src/session.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c
+        src/posix/plat_posix.c src/posix/clock_posix.c src/session.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c
 L := $(B)/linux
 
 linux: $(L)/tick

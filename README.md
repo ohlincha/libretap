@@ -2,7 +2,7 @@
 
 **Your instrument outlived its computer.**
 
-**Latest release: [0.1.18](https://github.com/ohlincha/libretap/releases/latest)** (4 December 2026): installers for Windows, macOS and Linux.
+**Latest release: [0.1.19](https://github.com/ohlincha/libretap/releases/latest)** (7 December 2026): installers for Windows, macOS and Linux.
 
 LibreTap liberates old lab instruments from the old PCs that run their vendor software. While an operator uses the
 vendor program as usual, LibreTap listens on a laptop: passive sniffers record every byte between the PC and the

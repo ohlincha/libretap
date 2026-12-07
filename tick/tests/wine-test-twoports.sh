@@ -59,6 +59,9 @@ ctl find serial
 ctl start
 sleep 8
 shot ports-attached.png
+ctl width 600
+sleep 2
+shot ports-wide.png
 ctl status
 ctl stop; sleep 1
 ctl close; sleep 2

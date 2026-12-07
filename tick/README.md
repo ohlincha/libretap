@@ -325,6 +325,14 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
+Tick 0.9.4 (2026-12-07), *live traffic and a wider window*: under Wine (Windows XP mode;
+`tests/wine-test-twoports.sh`) the window shows the program's name in full on its own line (its folder beside it
+when known), the ports without a Program column, and under them the newest command or answer as it happens:
+`COM1 -> SYST:ID?`, `COM1 <- Lambda 900 UV/VIS/NIR` (text as text, binary as up to 10 hex bytes and the count).
+Bytes are gathered per port until a line end, the other direction or 150 ms of quiet; `make test` checks the
+gathering. The window can be made wider (never narrower than 400, the height fixed; nothing scrolls), and the
+buttons, note, status lines and port list follow. **Not tested** on real Windows.
+
 Tick 0.9.3 (2026-12-04), *one source per serial port*: under Wine (Windows XP mode; `tests/wine-test-twoports.sh`)
 a test program with two COM ports (each on its own pretend instrument), started from Tick: sources `com1` and
 `com2`, each with only its own traffic, `port` and `handle` on every event; and the same program running first,

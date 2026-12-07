@@ -26,15 +26,18 @@ void listener_port_hint(const char *port) { (void)port; }
 void listener_device_hint(u32 handle, const char *name) { (void)handle; (void)name; }
 DWORD listener_pid(void) { return 0; }
 const char *listener_program(void) { return ""; }
+const char *listener_program_path(void) { return ""; }
 void listener_session_changed(void) {}
 void listener_detach_all(void) {}
 const char *listener_status(void) { return ""; }
 int listener_ports(tick_port *out, int max) { (void)out; (void)max; return 0; }
+u32 listener_live(char *out, u32 cap) { if (cap) out[0] = 0; return 0; }
 #else
 
 #include "ring.h"
 #include "resource.h"
 #include "recev.h"
+#include "live.h"
 
 static CRITICAL_SECTION lcs;
 static int lcs_ready;
@@ -129,7 +132,28 @@ static struct {
     u32 in, out;
     DWORD t_in, t_out;      /* GetTickCount of the last bytes */
     int before;             /* opened before Tick attached */
+    live_acc live;          /* bytes gathered for the live line */
 } pt[MAXPT];
+
+#define LIVE_QUIET_MS 150
+static char live_text[100];     /* the newest live line: "COM1 -> SYST:ID?" */
+static u32 live_seq;            /* changes with each new line */
+
+static void live_set(const char *line)
+{
+    copy_str(live_text, line, sizeof live_text);
+    live_seq++;
+}
+
+u32 listener_live(char *out, u32 cap)
+{
+    u32 seq;
+    lock();
+    copy_str(out, live_text, cap);
+    seq = live_seq;
+    unlock();
+    return seq;
+}
 
 typedef LONG (WINAPI *REGOPENA)(HKEY, LPCSTR, DWORD, REGSAM, PHKEY);
 typedef LONG (WINAPI *REGQUERYA)(HKEY, LPCSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
@@ -181,6 +205,7 @@ static int port_slot(u32 handle, const char *name, int before)
     if (npt >= MAXPT) return -1;
     i = npt++;
     memset(&pt[i], 0, sizeof pt[i]);
+    live_init(&pt[i].live);
     pt[i].handle = handle;
     pt[i].before = before;
     copy_str(pt[i].name, name, sizeof pt[i].name);
@@ -360,6 +385,11 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         sb_str(&b, call_name(r->type, r->c));
         sb_str(&b, "\",\"n\":");
         sb_u32(&b, r->dlen);
+        {
+            char line[100];
+            if (live_add(&pt[slot].live, pt[slot].name, r->type == REC_WRITE, p, r->dlen, GetTickCount(), line, sizeof line))
+                live_set(line);
+        }
         if (r->type == REC_READ) {
             sb_str(&b, ",\"req\":"); sb_u32(&b, r->a);
             bytes_in += r->dlen;
@@ -526,6 +556,12 @@ static DWORD WINAPI reader(LPVOID arg)
         lock();
         tail = ring ? ring->tail : 0;
         drain();
+        {
+            char line[100];
+            int k;
+            for (k = 0; k < npt; k++)
+                if (live_idle(&pt[k].live, pt[k].name, GetTickCount(), LIVE_QUIET_MS, line, sizeof line)) live_set(line);
+        }
         /* a record reserved but never finished (writer thread killed): skip it after 2 s */
         if (ring && ring->tail == tail && ring->tail != ring->reserve) {
             if (!unfinished_since) unfinished_since = GetTickCount();
@@ -797,6 +833,8 @@ static int make_ring(DWORD pid, int mode)
     ports_seen[0] = 0;
     port_desc[0] = 0;
     npt = 0;
+    live_text[0] = 0;
+    live_seq++;
     if (!recbuf) recbuf = rt_alloc(RING_MAXREC + 256);
     return recbuf != 0;
 }
@@ -1076,4 +1114,5 @@ attached:
 
 DWORD listener_pid(void) { return running ? target_pid : 0; }
 const char *listener_program(void) { return prog_name; }
+const char *listener_program_path(void) { return prog_path; }
 #endif

@@ -32,6 +32,7 @@ void listener_detach_all(void);         /* Tick is closing */
 const char *listener_status(void);      /* short text for the window */
 DWORD listener_pid(void);               /* process listened to, 0 if none */
 const char *listener_program(void);     /* its exe name */
+const char *listener_program_path(void);   /* its full path, "" if not known */
 int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
 int listener_extract_to(int id, const char *name, const char *dir, char *path);   /* -> dir\name (dir ends with \) */
 void listener_port_hint(const char *port);
@@ -43,7 +44,9 @@ typedef struct {
     DWORD t_in, t_out;      /* GetTickCount of the last bytes (0: none yet) */
     int before;             /* opened before Tick attached: its start-up was missed */
 } tick_port;
-int listener_ports(tick_port *out, int max);  /* finder.c, before attach_process: "COM1" or "" */
+int listener_ports(tick_port *out, int max);
+/* the newest line of live traffic ("COM1 -> SYST:ID?"), "" if none; returns a number that changes with it */
+u32 listener_live(char *out, u32 cap);  /* finder.c, before attach_process: "COM1" or "" */
 /* finder.c, before attach_process: the program's open handle to an interface card's device and its
  * name ("\Device\Name"); the hook records that handle's calls (0, "": none) */
 void listener_device_hint(u32 handle, const char *name);

@@ -9,6 +9,7 @@
 #include "../src/png.h"
 #include "../src/diff.h"
 #include "../src/ring.h"
+#include "../src/live.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -253,10 +254,43 @@ static void test_text(void)
     }
 }
 
+static void test_live(void)
+{
+    live_acc a;
+    char line[128];
+    static const u8 bin[23] = {0x10, 0x02, 0x0f, 0x00, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 0x10, 0x03};
+    live_init(&a);
+    /* a text command in two pieces, ended by LF */
+    CHECK(!live_add(&a, "COM1", 1, (const u8 *)"SYST:", 5, 0, line, sizeof line));
+    CHECK(live_add(&a, "COM1", 1, (const u8 *)"ID?\r\n", 5, 10, line, sizeof line));
+    CHECK(strcmp(line, "COM1 -> SYST:ID?") == 0);
+    /* the answer without a line end: made when the port goes quiet */
+    CHECK(!live_add(&a, "COM1", 0, (const u8 *)"Lambda 900 UV/VIS/NIR", 21, 20, line, sizeof line));
+    CHECK(!live_idle(&a, "COM1", 50, 100, line, sizeof line));
+    CHECK(live_idle(&a, "COM1", 200, 100, line, sizeof line));
+    CHECK(strcmp(line, "COM1 <- Lambda 900 UV/VIS/NIR") == 0);
+    /* binary: short hex with the byte count, one line for the frame even in pieces */
+    CHECK(!live_add(&a, "COM3", 1, bin, 7, 300, line, sizeof line));
+    CHECK(!live_add(&a, "COM3", 1, bin + 7, 16, 301, line, sizeof line));
+    CHECK(live_add(&a, "COM3", 0, (const u8 *)"\x10\x06", 2, 302, line, sizeof line));   /* the answer starts */
+    CHECK(strcmp(line, "COM3 -> 10 02 0F 00 01 02 03 04 05 06 ... (23 bytes)") == 0);
+    CHECK(live_idle(&a, "COM3", 500, 100, line, sizeof line));
+    CHECK(strcmp(line, "COM3 <- 10 06") == 0);
+    /* a lone LF after a CR line is no line of its own */
+    CHECK(live_add(&a, "COM2", 1, (const u8 *)";0STT;\r", 7, 600, line, sizeof line));
+    CHECK(strcmp(line, "COM2 -> ;0STT;") == 0);
+    CHECK(!live_add(&a, "COM2", 1, (const u8 *)"\n", 1, 601, line, sizeof line));
+    CHECK(!live_idle(&a, "COM2", 900, 100, line, sizeof line));
+    /* long text is cut */
+    live_format(line, sizeof line, "COM1", 0, (const u8 *)"0123456789012345678901234567890123456789012345678901234567890123", 64, 80);
+    CHECK(strstr(line, " ...") != NULL && strlen(line) < 80);
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
     test_text();
+    test_live();
     test_diff();
     test_ring();
     test_zlib(dir);

@@ -48,12 +48,13 @@ static int pick_for_program;            /* 1: the picked program is to be listen
 static char ini_path[MAX_PATH];
 
 #define SC(v) ((v) * S100 / 100)
+static int g_w = 400;                   /* client width in unscaled pixels; the window widens, never narrows below 400 */
 #ifdef TICK_SCREEN_ONLY
 #define KINDS_H 0
 #define PORTS_H 0
 #else
 #define KINDS_H 24
-#define PORTS_H 84              /* the list of serial ports: a header and four lines, never scrolled */
+#define PORTS_H 120             /* the program, a header, four ports and the live traffic line, never scrolled */
 #endif
 #define PORTS_Y (290 + KINDS_H) /* below the status lines */
 #define CLIENT_H (324 + KINDS_H + PORTS_H)
@@ -417,6 +418,27 @@ static LRESULT CALLBACK note_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
     return CallWindowProcA(note_proc, h, m, w, l);
 }
 
+#define WIN_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME)
+static HWND h_notelabel, h_settings;
+
+/* the controls that follow the window's width (the height is fixed: nothing scrolls) */
+static void layout(void)
+{
+    int k = KINDS_H, w = g_w;
+#define MV(h, x, y, cw, ch) SetWindowPos(h, 0, SC(x), SC(y), SC(cw), SC(ch), SWP_NOZORDER | SWP_NOACTIVATE)
+    MV(h_start, 10, 92 + k, w - 210, 48);
+    MV(h_mark, w - 192, 92 + k, 88, 48);
+    MV(h_sync, w - 98, 92 + k, 88, 48);
+    MV(h_notelabel, 10, 148 + k, w - 20, 16);
+    MV(h_note, 10, 165 + k, w - 20, 22);
+    MV(h_stat1, 10, 194 + k, w - 20, 16);
+    MV(h_stat2, 10, 211 + k, w - 20, 16);
+    MV(h_stat3, 10, 228 + k, w - 20, 60);
+    MV(h_settings, w - 110, 290 + k + PORTS_H, 100, 26);
+#undef MV
+    InvalidateRect(g_hwnd, 0, TRUE);
+}
+
 static HWND mk(const char *cls, const char *text, DWORD style, int x, int y, int w, int h, int id, HFONT f)
 {
     HWND c = CreateWindowExA(lstrcmpA(cls, "EDIT") == 0 ? WS_EX_CLIENTEDGE : 0, cls, text,
@@ -453,12 +475,12 @@ static void create_controls(void)
     h_start = mk("BUTTON", "Record", BS_PUSHBUTTON | WS_TABSTOP, 10, 92 + k, 190, 48, IDC_START, f_button);
     h_mark = mk("BUTTON", "Mark", BS_PUSHBUTTON | WS_TABSTOP, 208, 92 + k, 88, 48, IDC_MARK, f_button);
     h_sync = mk("BUTTON", "Sync", BS_PUSHBUTTON | WS_TABSTOP, 302, 92 + k, 88, 48, IDC_SYNC, f_button);
-    mk("STATIC", "Note for the next mark (Enter = Mark):", SS_LEFT, 10, 148 + k, 380, 16, -1, f_text);
+    h_notelabel = mk("STATIC", "Note for the next mark (Enter = Mark):", SS_LEFT, 10, 148 + k, 380, 16, -1, f_text);
     h_note = mk("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 10, 165 + k, 380, 22, IDC_NOTE, f_text);
     h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194 + k, 380, 16, IDC_STAT1, f_text);
     h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
     h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);   /* 4 lines */
-    mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k + PORTS_H, 100, 26, IDC_ADV, f_text);
+    h_settings = mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k + PORTS_H, 100, 26, IDC_ADV, f_text);
 #ifndef TICK_SCREEN_ONLY
     h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 290 + k + PORTS_H, 120, 26, IDC_FINDOUT, f_text);
 #endif
@@ -485,7 +507,7 @@ static void fmt_bytes(char *out, u32 n)
 
 static void ports_rect(RECT *r)
 {
-    r->left = SC(10); r->right = SC(400);
+    r->left = SC(10); r->right = SC(g_w);
     r->top = SC(PORTS_Y); r->bottom = SC(PORTS_Y + PORTS_H - 2);
 }
 
@@ -510,6 +532,10 @@ static u32 ports_look(void)
     int i, n = listener_ports(p, 8);
     DWORD now = GetTickCount();
     u32 h = (u32)n * 2654435761u;
+    {
+        char live[100];
+        h = h * 31 + listener_live(live, sizeof live);
+    }
     for (i = 0; i < n; i++) {
         h = h * 31 + p[i].in * 7 + p[i].out * 13 + (u32)p[i].before + (u32)lstrlenA(p[i].fmt);
         h = h * 31 + (p[i].t_in && now - p[i].t_in < LIGHT_MS) * 2 + (p[i].t_out && now - p[i].t_out < LIGHT_MS);
@@ -519,9 +545,11 @@ static u32 ports_look(void)
 
 static void paint_ports(HDC dc)
 {
-    static const int cx[6] = {0, 134, 206, 266, 322, 390};     /* port, program, settings, sent, received */
+    /* port, settings, sent, received: the port column takes the width the window gains */
+    int cx[5];
     tick_port p[8];
-    int i, n = listener_ports(p, 8), rows, before = 0, line = 16;
+    int i, n = listener_ports(p, 8), rows, before = 0, line = 16, top = 16;
+    cx[4] = g_w - 10; cx[3] = cx[4] - 62; cx[2] = cx[3] - 56; cx[1] = cx[2] - 72; cx[0] = 0;
     RECT r, t;
     HDC m;
     HBITMAP bm, ob;
@@ -538,25 +566,43 @@ static void paint_ports(HDC dc)
     of = SelectObject(m, f_text);
     for (i = 0; i < n; i++) before |= p[i].before;
     if (n) {
-        static const char *head[5] = {"Port", "Program", "Settings", "Sent", "Received"};
+        static const char *head[4] = {"Port", "Settings", "Sent", "Received"};
+        char prog[MAX_PATH + 20];
+        /* the program in full on its own line, then its folder (shortened in the middle if need be) */
+        copy_str(prog, "Program: ", sizeof prog);
+        lstrcatA(prog, listener_program());
+        SetTextColor(m, GetSysColor(COLOR_BTNTEXT));
+        t.left = 0; t.right = SC(cx[4]); t.top = 0; t.bottom = SC(line);
+        DrawTextA(m, prog, -1, &t, DT_CALCRECT | DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        t.right = t.right < SC(cx[4]) ? t.right : SC(cx[4]); t.bottom = SC(line);
+        DrawTextA(m, prog, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (listener_program_path()[0] && t.right + SC(40) < SC(cx[4])) {
+            char dir[MAX_PATH];
+            int j;
+            copy_str(dir, listener_program_path(), sizeof dir);
+            for (j = lstrlenA(dir); j > 0 && dir[j - 1] != '\\'; j--) ;
+            dir[j] = 0;
+            SetTextColor(m, GetSysColor(COLOR_GRAYTEXT));
+            t.left = t.right + SC(8); t.right = SC(cx[4]);
+            DrawTextA(m, dir, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_PATH_ELLIPSIS);
+        }
         SetTextColor(m, GetSysColor(COLOR_GRAYTEXT));
-        for (i = 0; i < 5; i++) {
-            t.left = SC(cx[i]); t.right = SC(cx[i + 1]) - 2; t.top = 0; t.bottom = SC(line);
+        for (i = 0; i < 4; i++) {
+            t.left = SC(cx[i]); t.right = i < 3 ? SC(cx[i + 1]) - 2 : SC(cx[4]); t.top = SC(top); t.bottom = SC(top + line);
             DrawTextA(m, head[i], -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
         }
     }
     rows = 4 - before;
     SetTextColor(m, GetSysColor(COLOR_BTNTEXT));
     for (i = 0; i < n && i < rows; i++) {
-        int y = SC(line * (i + 1));
-        const char *prog = listener_program();
+        int y = SC(top + line * (i + 1));
         if (i == rows - 1 && n > rows) {
             sbuf b;
             sb_init(&b, 40);
             sb_str(&b, "and ");
             sb_u32(&b, (u32)(n - i));
             sb_str(&b, " more ports");
-            t.left = 0; t.right = SC(cx[5]); t.top = y; t.bottom = y + SC(line);
+            t.left = 0; t.right = SC(cx[4]); t.top = y; t.bottom = y + SC(line);
             DrawTextA(m, b.p ? b.p : "", -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
             sb_free(&b);
             break;
@@ -565,23 +611,29 @@ static void paint_ports(HDC dc)
         t.left = 0; t.right = SC(cx[1]) - 4;
         DrawTextA(m, p[i].name, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         t.left = SC(cx[1]); t.right = SC(cx[2]) - 4;
-        DrawTextA(m, prog, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-        t.left = SC(cx[2]); t.right = SC(cx[3]) - 4;
         DrawTextA(m, p[i].fmt[0] ? p[i].fmt : "-", -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-        light(m, SC(cx[3]), y + SC(4), p[i].t_out && now - p[i].t_out < LIGHT_MS);
+        light(m, SC(cx[2]), y + SC(4), p[i].t_out && now - p[i].t_out < LIGHT_MS);
         fmt_bytes(num, p[i].out);
-        t.left = SC(cx[3] + 12); t.right = SC(cx[4]) - 4;
+        t.left = SC(cx[2] + 12); t.right = SC(cx[3]) - 4;
         DrawTextA(m, num, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-        light(m, SC(cx[4]), y + SC(4), p[i].t_in && now - p[i].t_in < LIGHT_MS);
+        light(m, SC(cx[3]), y + SC(4), p[i].t_in && now - p[i].t_in < LIGHT_MS);
         fmt_bytes(num, p[i].in);
-        t.left = SC(cx[4] + 12); t.right = SC(cx[5]);
+        t.left = SC(cx[3] + 12); t.right = SC(cx[4]);
         DrawTextA(m, num, -1, &t, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
     }
     if (before) {
-        int y = SC(line * (n < rows ? n + 1 : rows + 1));
+        int y = SC(top + line * (n < rows ? n + 1 : rows + 1));
         SetTextColor(m, RGB(0, 0, 160));
-        t.left = 0; t.right = SC(cx[5]); t.top = y; t.bottom = y + SC(line);
+        t.left = 0; t.right = SC(cx[4]); t.top = y; t.bottom = y + SC(line);
         DrawTextA(m, "Restart the instrument program to record its start-up.", -1, &t,
+                  DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+    if (n) {                                   /* the newest command or answer, as it happens */
+        char live[100];
+        listener_live(live, sizeof live);
+        SetTextColor(m, live[0] ? GetSysColor(COLOR_BTNTEXT) : GetSysColor(COLOR_GRAYTEXT));
+        t.left = 0; t.right = SC(cx[4]); t.top = SC(top + line * 5 + 2); t.bottom = t.top + SC(line);
+        DrawTextA(m, live[0] ? live : "Waiting for traffic...", -1, &t,
                   DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
     SelectObject(m, of);
@@ -872,6 +924,22 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
         tick_clock();
         update_buttons();
         return 0;
+    case WM_GETMINMAXINFO: {   /* wider only: at least 400, the height fixed */
+        MINMAXINFO *mm = (MINMAXINFO *)l;
+        RECT r;
+        r.left = 0; r.top = 0; r.right = SC(400); r.bottom = SC(CLIENT_H);
+        AdjustWindowRectEx(&r, WIN_STYLE, FALSE, 0);
+        mm->ptMinTrackSize.x = r.right - r.left;
+        mm->ptMinTrackSize.y = mm->ptMaxTrackSize.y = r.bottom - r.top;
+        return 0;
+    }
+    case WM_SIZE:
+        if (w != SIZE_MINIMIZED && h_start) {
+            int nw = LOWORD(l) * 100 / S100;
+            if (nw < 400) nw = 400;
+            if (nw != g_w) { g_w = nw; layout(); }
+        }
+        return 0;
     case WM_TIMER:
         if (w == 1) {
             tick_clock(); check_pick(); programs_timer();
@@ -1099,7 +1167,7 @@ void __stdcall TickMain(void)
     RECT wa, r;
     HDC dc;
     int i;
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    DWORD style = WIN_STYLE;
 
     hinst = GetModuleHandleA(0);
     SetUnhandledExceptionFilter(crash_filter);
