@@ -337,8 +337,8 @@ Tick 0.9.3 (2026-12-04), *one source per serial port*: under Wine (Windows XP mo
 a test program with two COM ports (each on its own pretend instrument), started from Tick: sources `com1` and
 `com2`, each with only its own traffic, `port` and `handle` on every event; and the same program running first,
 found and attached to: two sources `unknown (handle 0x64)` and `unknown (handle 0x68)`, kept apart (Wine gives no
-device name for a COM port on a pseudo-terminal). **Not tested:** naming such ports from `\Device\SerialN` on
-real Windows (2000/XP/7/10), ports of 16-bit programs under NTVDM. The window's port list (name, program,
+device name for a COM port on a pseudo-terminal). On real Windows 7 (Lambda 750 PC, 2026-12-07) a port opened
+before Tick attached was named COM1 from `\Device\Serial1`. **Not tested:** that naming on Windows 2000/XP/10, ports of 16-bit programs under NTVDM. The window's port list (name, program,
 settings, sent/received lights and counts, and "Restart the instrument program to record its start-up." when a
 port was already open) is drawn with Windows 95/2000 functions only.
 
