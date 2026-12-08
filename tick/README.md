@@ -325,6 +325,14 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
+Tick 0.9.5 (2026-12-08), *never security software or background programs*: on Sally's PC (Windows XP) 0.9.4's
+interface-card finder took F-Secure's scanner (it holds `\Device\FSGK0`) for the instrument program and loaded its
+DLL into it; the whole PC slowed and the vendor program did not work properly. Tick now never listens to known
+antivirus and security programs, and for interface cards only to a program that shows a window (the one the
+operator uses); a windowless program holding a device is named in the status line and left alone. A card that
+the vendor program drives directly (I/O ports, no device) cannot be heard by Tick: use a logic analyser on the
+cable. Built and checked (`make check`); **not tested** on real Windows.
+
 Tick 0.9.4 (2026-12-07), *live traffic and a wider window*: under Wine (Windows XP mode;
 `tests/wine-test-twoports.sh`) the window shows the program's name in full on its own line (its folder beside it
 when known), the ports without a Program column, and under them the newest command or answer as it happens:

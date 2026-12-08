@@ -256,6 +256,32 @@ static int system_process(const char *n)
     return 0;
 }
 
+/* security software: its scanners hold a device of their own driver (F-Secure's \Device\FSGK0 looked like an
+ * interface card on Sally's PC, 2026-12-08) and sit in every file access; hooking them slowed the whole PC and
+ * kept the vendor program from working.  Tick never listens to them. */
+static int security_process(const char *n)
+{
+    static const char *av[] = {
+        /* F-Secure */ "fsgk32.exe", "fssm32.exe", "fsorsp.exe", "fsdfwd.exe", "fshoster32.exe", "fshoster64.exe",
+        "fsma32.exe", "fsav32.exe", "fsaua.exe", "fsm32.exe", "fch32.exe", "fsaw.exe", "fsguiexe.exe", "fsorsp64.exe",
+        /* Microsoft */ "MsMpEng.exe", "NisSrv.exe", "MpCmdRun.exe", "msseces.exe",
+        /* Kaspersky */ "avp.exe", "avpui.exe", "klnagent.exe",
+        /* Avira */ "avgnt.exe", "avguard.exe", "avshadow.exe",
+        /* AVG / Avast */ "avgsvc.exe", "avgui.exe", "avgnsx.exe", "avgemc.exe", "avastsvc.exe", "avastui.exe",
+        "ashServ.exe", "afwServ.exe", "aswidsagent.exe",
+        /* McAfee */ "mcshield.exe", "mfevtps.exe", "mfemms.exe", "mcafeefire.exe", "masvc.exe", "vstskmgr.exe",
+        /* ESET */ "ekrn.exe", "egui.exe", "nod32krn.exe",
+        /* Sophos */ "savservice.exe", "sophosfs.exe", "sophoshealth.exe", "swi_service.exe", "almon.exe",
+        /* Bitdefender */ "bdagent.exe", "vsserv.exe", "bdservicehost.exe",
+        /* Symantec / Norton */ "ccSvcHst.exe", "rtvscan.exe", "smc.exe", "smcgui.exe", "navapsvc.exe",
+        /* Trend Micro */ "pccntmon.exe", "tmlisten.exe", "ntrtscan.exe", "tmbmsrv.exe", "coreserviceshell.exe",
+        /* Panda, G Data, Comodo, Malwarebytes, Webroot */ "psanhost.exe", "avkservice.exe", "avkwctl.exe",
+        "cmdagent.exe", "cis.exe", "mbam.exe", "mbamservice.exe", "mbamtray.exe", "wrsa.exe"};
+    u32 i;
+    for (i = 0; i < sizeof av / sizeof av[0]; i++) if (!lstrcmpiA(n, av[i])) return 1;
+    return 0;
+}
+
 static void extra_kinds(sbuf *b, int kinds)
 {
     if (kinds & FIND_USB) sb_str(b, "\r\nUSB: Tick does not find the program automatically; use Settings, \"Start a program\".");
@@ -349,7 +375,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
     while (WaitForSingleObject(a->stop, delay) != WAIT_OBJECT_0) {
         fs_hit hits[16];
         fs_stats st;
-        int nh, pick = -1;
+        int nh, pick = -1, background = 0;   /* background: 1 + a windowless program holding a device */
         sbuf b;
         delay = 200;
         if (listener_running()) continue;
@@ -427,7 +453,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 c = (int)(sk_next++ % 16);
                 sk[c].pid = hits[k].pid;
                 process_name(sk[c].pid, sk[c].name);
-                sk[c].skip = system_process(sk[c].name) ||
+                sk[c].skip = system_process(sk[c].name) || security_process(sk[c].name) ||
                              (pid2ses && my_ses != 0xffffffffu && pid2ses(sk[c].pid, &ses) && ses != my_ses);
             }
             if (sk[c].skip) {
@@ -443,11 +469,28 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             for (i = 0; i < nback; i++)
                 if (back[i].pid == hits[k].pid && (long)(GetTickCount() - back[i].next) < 0) wait = 1;
             if (wait) continue;
-            /* a serial port first; among interface-card devices, a program with a window (the vendor
-             * program the operator works with) before a background utility that holds some device */
-            if (pick < 0 || (hits[pick].kind == FS_DEVICE &&
-                             (hits[k].kind == FS_SERIAL || (!has_window(hits[pick].pid) && has_window(hits[k].pid)))))
-                pick = k;
+            /* interface-card devices: only a program with a window (the vendor program the operator works
+             * with); a background program that holds some driver's device is never hooked (Sally 2026-12-08) */
+            if (hits[k].kind == FS_DEVICE && !has_window(hits[k].pid)) {
+                if (!background) background = k + 1;
+                continue;
+            }
+            /* a serial port first */
+            if (pick < 0 || (hits[pick].kind == FS_DEVICE && hits[k].kind == FS_SERIAL)) pick = k;
+        }
+        if (pick < 0 && background) {
+            char o[MAX_PATH];
+            pid_name(hits[background - 1].pid, o);
+            sb_init(&b, 400);
+            waiting_words(&b, a->kinds);
+            sb_str(&b, "\r\n");
+            sb_str(&b, o);
+            sb_str(&b, " holds a driver's device but shows no window: Tick does not listen to background programs. "
+                       "If the instrument's program shows nothing here while it measures, its card may be driven "
+                       "directly (no device to listen to): use a logic analyser on the cable.");
+            set_status(g, b.p ? b.p : "");
+            sb_free(&b);
+            continue;
         }
         if (pick < 0) {
             if (nh) continue;                       /* only programs Tick could not listen to: keep that text */
