@@ -55,16 +55,16 @@ $(B)/TickEyes.exe: $(SOBJ)
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SOBJ) $(LIBS)
 
 # 64-bit parts, carried inside Tick.exe and used only for 64-bit programs
-$(B)/TickHook64.dll: hook/tickhook.c src/ring.c src/rt.c src/ring.h src/rt.h | $(B)
+$(B)/TickHook64.dll: hook/tickhook.c src/ring.c src/rt.c src/ring.h src/rt.h src/devnames.h | $(B)
 	$(CC64) $(CFLAGS64) -shared -nostdlib -Wl,-e,DllMain -s -o $@ hook/tickhook.c src/ring.c src/rt.c -lkernel32
 
-$(B)/TickHelper64.exe: helper/tickhelper64.c src/findscan.c src/findscan.h src/survey.c src/survey.h src/devnames.h src/rt.c src/rt.h | $(B)
+$(B)/TickHelper64.exe: helper/tickhelper64.c src/findscan.c src/findscan.h src/survey.c src/survey.h src/devnames.h src/rt.c src/rt.h src/core.h | $(B)
 	$(CC64) $(CFLAGS64) -nostdlib -mwindows -Wl,-e,HelperMain -s -o $@ helper/tickhelper64.c src/findscan.c src/survey.c src/rt.c -lkernel32
 
 src/tick.ico: tools/mkicon.py
 	python3 -I tools/mkicon.py $@
 
-$(B)/TickHook.dll: hook/tickhook.c src/ring.c src/rt.c src/ring.h src/rt.h | $(B)
+$(B)/TickHook.dll: hook/tickhook.c src/ring.c src/rt.c src/ring.h src/rt.h src/devnames.h | $(B)
 	$(CC) $(CFLAGS) $(DLLFLAGS) -o $@ hook/tickhook.c src/ring.c src/rt.c -lkernel32
 
 $(B)/tick.res.o: src/tick.rc src/resource.h src/tick.ico | $(B)

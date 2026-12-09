@@ -12,7 +12,7 @@
 #define PSEP "/"
 #endif
 
-#define TICK_VERSION "0.9.5"
+#define TICK_VERSION "0.9.6"
 #ifdef TICK_SCREEN_ONLY
 #define TICK_NAME    "TickEyes " TICK_VERSION
 #else

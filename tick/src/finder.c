@@ -20,6 +20,8 @@ const char *finder_status(void) { return ""; }
 #include "findscan.h"
 #include "resource.h"
 
+#define FS_NET 8        /* a hit of the finder's own: a TCP connection to the PC's own network segment */
+
 static CRITICAL_SECTION fcs;
 static int fcs_ready;
 static char status[400], status_out[400];
@@ -210,7 +212,8 @@ typedef struct { u32 pid; u32 fails; DWORD next; } backoff;
 
 static void port_words(sbuf *b, const fs_hit *h)
 {
-    if (h->kind == FS_DEVICE) { sb_str(b, " on device "); sb_str(b, h->port); }
+    if (h->kind == FS_NET) { sb_str(b, ", talking TCP to "); sb_str(b, h->port); }
+    else if (h->kind == FS_DEVICE) { sb_str(b, " on device "); sb_str(b, h->port); }
     else if (h->port[0]) { sb_str(b, " on "); sb_str(b, h->port); }
     else sb_str(b, " on a serial port");
 }
@@ -218,10 +221,15 @@ static void port_words(sbuf *b, const fs_hit *h)
 /* what the finder waits for, in the operator's words */
 static void waiting_words(sbuf *b, int kinds)
 {
+    if (!(kinds & (FIND_SERIAL | FIND_CARD))) {
+        sb_str(b, "Waiting for a program to talk to an instrument on the network...");
+        return;
+    }
     sb_str(b, "Waiting for a program to open ");
-    if ((kinds & FIND_SERIAL) && (kinds & FIND_CARD)) sb_str(b, "a serial port or an interface card...");
-    else if (kinds & FIND_CARD) sb_str(b, "an interface card...");
-    else sb_str(b, "a serial port...");
+    if ((kinds & FIND_SERIAL) && (kinds & FIND_CARD)) sb_str(b, "a serial port or an interface card");
+    else if (kinds & FIND_CARD) sb_str(b, "an interface card");
+    else sb_str(b, "a serial port");
+    sb_str(b, (kinds & FIND_NET) ? " or to talk to an instrument on the network..." : "...");
 }
 
 /* a DOS vendor program: Windows runs it inside NTVDM.EXE, which does its port I/O */
@@ -285,7 +293,6 @@ static int security_process(const char *n)
 static void extra_kinds(sbuf *b, int kinds)
 {
     if (kinds & FIND_USB) sb_str(b, "\r\nUSB: Tick does not find the program automatically; use Settings, \"Start a program\".");
-    else if (kinds & FIND_NET) sb_str(b, "\r\nNetwork: use a mirroring switch with LibreTap.");
 }
 
 typedef struct { DWORD pid; int found; } winq;
@@ -314,6 +321,114 @@ static u32 fs_kinds_of(int kinds)
     return ((kinds & FIND_SERIAL) ? FS_SERIAL : 0) | ((kinds & FIND_CARD) ? FS_DEVICE : 0);
 }
 
+/* ---- Network: a program talking TCP to a device on the PC's own network segment ----
+ * An instrument on a network cable sits on the same segment as one of the PC's own addresses (e.g. 10.10.0.1
+ * next to the PC's 10.10.0.2; a bench on a direct link); servers, mail and updates are reached through a router.
+ * So a TCP connection whose far end is on-link (same subnet as a local IPv4 address, not 127.x) marks the
+ * vendor program.  Windows' table of TCP connections with their process (XP and later) is read every 20 ms:
+ * vendor programs often open a connection per request and close it within milliseconds. */
+typedef DWORD (WINAPI *GETXTCP)(PVOID, PDWORD, BOOL, ULONG, int, ULONG);
+typedef DWORD (WINAPI *ALLOCXTCP)(PVOID *, BOOL, HANDLE, DWORD, DWORD);
+typedef DWORD (WINAPI *GETIPADDR)(PVOID, PULONG, BOOL);
+
+typedef struct { u32 addr[8], mask[8]; int n; DWORD when; } onlink_nets;
+
+static void read_onlink(onlink_nets *o)
+{
+    HMODULE ip = GetModuleHandleA("iphlpapi.dll");
+    GETIPADDR ga;
+    ULONG sz = 0;
+    DWORD *t;
+    u32 i;
+    o->n = 0;
+    o->when = GetTickCount();
+    if (!ip) ip = LoadLibraryA("iphlpapi.dll");
+    if (!ip || !(ga = (GETIPADDR)(void *)GetProcAddress(ip, "GetIpAddrTable"))) return;
+    if (ga(0, &sz, FALSE) != 122 || !sz) return;
+    sz += 512;
+    if (!(t = rt_alloc(sz))) return;
+    if (!ga(t, &sz, FALSE))
+        for (i = 0; i < t[0] && o->n < 8; i++) {
+            DWORD *r = t + 1 + i * 6;               /* addr, index, mask, bcast, reasm size, type */
+            u8 *a = (u8 *)&r[0];
+            if (!r[0] || a[0] == 127 || !r[2] || r[2] == 0xffffffffu) continue;
+            o->addr[o->n] = r[0];
+            o->mask[o->n] = r[2];
+            o->n++;
+        }
+    rt_free(t);
+}
+
+static int on_link(const onlink_nets *o, u32 remote)
+{
+    int i;
+    if (((u8 *)&remote)[0] == 127 || !remote) return 0;
+    for (i = 0; i < o->n; i++)
+        if ((remote & o->mask[i]) == (o->addr[i] & o->mask[i]) && remote != o->addr[i]) return 1;
+    return 0;
+}
+
+static void *tcp_table(void)
+{
+    HMODULE ip = GetModuleHandleA("iphlpapi.dll");
+    GETXTCP gt;
+    DWORD sz = 0;
+    int i;
+    if (!ip) ip = LoadLibraryA("iphlpapi.dll");
+    if (!ip || !(gt = (GETXTCP)(void *)GetProcAddress(ip, "GetExtendedTcpTable"))) return 0;
+    for (i = 0; i < 4; i++) {
+        void *t;
+        DWORD r = gt(0, &sz, FALSE, 2 /* AF_INET */, 5 /* TCP_TABLE_OWNER_PID_ALL */, 0);
+        if (r != 122 && r != 0) return 0;
+        sz += 2048;
+        if (!(t = rt_alloc(sz))) return 0;
+        if (!gt(t, &sz, FALSE, 2, 5, 0)) return t;
+        rt_free(t);
+    }
+    return 0;
+}
+
+/* adds hits (FS_NET, port "10.10.0.1:8443") for on-link TCP connections; returns the new count */
+static int net_scan(onlink_nets *o, fs_hit *hits, int nh, int max)
+{
+    DWORD *t;
+    u32 i;
+    int fromstack = 0;
+    if (!o->n || GetTickCount() - o->when > 10000) read_onlink(o);
+    if (!o->n) return nh;
+    t = tcp_table();
+    if (!t) {                                   /* Windows XP before SP2 */
+        HMODULE ip = GetModuleHandleA("iphlpapi.dll");
+        ALLOCXTCP at = ip ? (ALLOCXTCP)(void *)GetProcAddress(ip, "AllocateAndGetTcpExTableFromStack") : 0;
+        if (!at || at((PVOID *)&t, FALSE, GetProcessHeap(), 0, 2) || !t) return nh;
+        fromstack = 1;
+    }
+    for (i = 0; i < t[0] && nh < max; i++) {
+        DWORD *r = t + 1 + i * 6;               /* state, local addr, local port, remote addr, remote port, pid */
+        int k, dup = 0;
+        if (r[0] == 2 /* listening */ || r[0] == 1 || r[0] == 12 || !r[5] || !on_link(o, r[3])) continue;
+        for (k = 0; k < nh; k++) if (hits[k].kind == FS_NET && hits[k].pid == r[5]) dup = 1;
+        if (dup) continue;
+        {
+            sbuf b;
+            u8 *a = (u8 *)&r[3];
+            u32 port = ((r[4] & 0xff) << 8) | ((r[4] >> 8) & 0xff);
+            sb_init(&b, 32);
+            sb_u32(&b, a[0]); sb_putc(&b, '.'); sb_u32(&b, a[1]); sb_putc(&b, '.');
+            sb_u32(&b, a[2]); sb_putc(&b, '.'); sb_u32(&b, a[3]); sb_putc(&b, ':'); sb_u32(&b, port);
+            memset(&hits[nh], 0, sizeof hits[nh]);
+            hits[nh].pid = r[5];
+            hits[nh].kind = FS_NET;
+            copy_str(hits[nh].port, b.p ? b.p : "", sizeof hits[nh].port);
+            sb_free(&b);
+            nh++;
+        }
+    }
+    if (fromstack) HeapFree(GetProcessHeap(), 0, t);
+    else rt_free(t);
+    return nh;
+}
+
 /* the finder thread's tables (about 13 kB) live on the heap: Tick is built without stack probes, and a
  * frame larger than a page jumps over the stack's guard page; on real Windows the thread then dies
  * without even an error report (seen on XP; Wine commits the whole stack, so its tests passed) */
@@ -323,6 +438,7 @@ typedef struct {
     char attached_name[MAX_PATH], skipped_name[MAX_PATH];
     struct { u32 pid; char name[MAX_PATH]; int system; } dn[16];
     struct { u32 pid; char name[MAX_PATH]; int skip; } sk[16];
+    onlink_nets onl;
 } finder_big;
 
 static DWORD finder_body(finder_arg *a, finder_big *F);
@@ -367,7 +483,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         BOOL w = FALSE;
         if (iw && iw(GetCurrentProcess(), &w) && w) is64 = 1;
     }
-    if (!is64 && !fs_init()) {
+    if (!is64 && fs_kinds_of(a->kinds) && !fs_init()) {
         set_status(g, "Tick cannot look for the program on this Windows. "
                       "Use Settings, \"Start a program\".");
         goto out;
@@ -377,7 +493,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         fs_stats st;
         int nh, pick = -1, background = 0;   /* background: 1 + a windowless program holding a device */
         sbuf b;
-        delay = 200;
+        delay = fs_kinds_of(a->kinds) ? 200 : 20;      /* Network alone: only the TCP table (below) */
         if (listener_running()) continue;
         if (attached_pid) {             /* the program we listened to has ended */
             sbuf e;
@@ -391,7 +507,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             listener_port_hint("");
             listener_device_hint(0, "");
         }
-        if (is64 && !hp.proc && !helper_open(&hp)) {
+        if (is64 && fs_kinds_of(a->kinds) && !hp.proc && !helper_open(&hp)) {
             sbuf e;
             sb_init(&e, 300);
             sb_str(&e, helper_err == 0xffffffffu
@@ -409,8 +525,22 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             delay = helper_err == 5 || helper_err == 32 ? 1000 : 5000;
             continue;
         }
-        if (!is64) fs_kinds(fs_kinds_of(a->kinds));
-        nh = is64 ? helper_scan(&hp, fs_kinds_of(a->kinds), hits, 16, &st, a->stop) : fs_scan(hits, 16, &st);
+        memset(&st, 0, sizeof st);
+        if (!fs_kinds_of(a->kinds)) nh = 0;
+        else {
+            if (!is64) fs_kinds(fs_kinds_of(a->kinds));
+            nh = is64 ? helper_scan(&hp, fs_kinds_of(a->kinds), hits, 16, &st, a->stop) : fs_scan(hits, 16, &st);
+        }
+        if (nh >= 0 && (a->kinds & FIND_NET)) {
+            LARGE_INTEGER q0, q1, qf;
+            int timed = QueryPerformanceFrequency(&qf) && qf.QuadPart && QueryPerformanceCounter(&q0);
+            nh = net_scan(&F->onl, hits, nh, 16);
+            /* Network alone: every 20 ms (a request often lives a few ms), but at most ~5 % of a processor */
+            if (!fs_kinds_of(a->kinds) && timed && QueryPerformanceCounter(&q1)) {
+                DWORD ms = (DWORD)(int)((double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart);
+                delay = ms * 20 > 20 ? (ms * 20 > 1000 ? 1000 : ms * 20) : 20;
+            }
+        }
         if (WaitForSingleObject(a->stop, 0) == WAIT_OBJECT_0) break;
         if (nh < 0) {
             if (is64) helper_close(&hp);            /* start it again next round */
@@ -420,14 +550,32 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
         }
         if (first) {
             sb_init(&b, 200);
-            sb_str(&b, (a->kinds & FIND_SERIAL) && (a->kinds & FIND_CARD)
-                           ? "Finder: looking for programs that use a serial port or an interface card ("
-                           : (a->kinds & FIND_CARD) ? "Finder: looking for programs that use an interface card ("
-                           : "Finder: looking for programs that use a serial port (");
-            sb_u32(&b, st.handles); sb_str(&b, " handles, ");
-            sb_u32(&b, st.files); sb_str(&b, " file handles of other programs looked at in ");
-            sb_u32(&b, st.us / 1000); sb_str(&b, " ms");
-            sb_str(&b, is64 ? ", by TickHelper64.exe)" : ")");
+            if (!fs_kinds_of(a->kinds)) {
+                sb_str(&b, "Finder: looking for programs that talk TCP to the PC's own network segment (");
+                if (!F->onl.n) sb_str(&b, "no network address found yet)");
+                else {
+                    int i;
+                    for (i = 0; i < F->onl.n; i++) {
+                        u8 *q = (u8 *)&F->onl.addr[i];
+                        u32 m = F->onl.mask[i], bits = 0;
+                        for (; m; m >>= 1) bits += m & 1;
+                        if (i) sb_str(&b, ", ");
+                        sb_u32(&b, q[0]); sb_putc(&b, '.'); sb_u32(&b, q[1]); sb_putc(&b, '.');
+                        sb_u32(&b, q[2]); sb_putc(&b, '.'); sb_u32(&b, q[3]); sb_putc(&b, '/'); sb_u32(&b, bits);
+                    }
+                    sb_putc(&b, ')');
+                }
+            } else {
+                sb_str(&b, (a->kinds & FIND_SERIAL) && (a->kinds & FIND_CARD)
+                               ? "Finder: looking for programs that use a serial port or an interface card ("
+                               : (a->kinds & FIND_CARD) ? "Finder: looking for programs that use an interface card ("
+                               : "Finder: looking for programs that use a serial port (");
+                sb_u32(&b, st.handles); sb_str(&b, " handles, ");
+                sb_u32(&b, st.files); sb_str(&b, " file handles of other programs looked at in ");
+                sb_u32(&b, st.us / 1000); sb_str(&b, " ms");
+                sb_str(&b, is64 ? ", by TickHelper64.exe)" : ")");
+                if (a->kinds & FIND_NET) sb_str(&b, "; and for programs that talk TCP to the PC's own network segment");
+            }
             ev_status("status", b.p ? b.p : "");
             sb_free(&b);
             first = 0;
@@ -456,6 +604,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 sk[c].skip = system_process(sk[c].name) || security_process(sk[c].name) ||
                              (pid2ses && my_ses != 0xffffffffu && pid2ses(sk[c].pid, &ses) && ses != my_ses);
             }
+            if (sk[c].skip && hits[k].kind == FS_NET) { hits[k] = hits[--nh]; continue; }   /* quietly */
             if (sk[c].skip) {
                 if (!skipped) { copy_str(skipped_name, sk[c].name[0] ? sk[c].name : "a service", sizeof skipped_name);
                                 copy_str(skipped_port, hits[k].port, sizeof skipped_port); }
@@ -475,8 +624,11 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 if (!background) background = k + 1;
                 continue;
             }
-            /* a serial port first */
-            if (pick < 0 || (hits[pick].kind == FS_DEVICE && hits[k].kind == FS_SERIAL)) pick = k;
+            /* network: the same rule, quietly (many background programs talk TCP) */
+            if (hits[k].kind == FS_NET && !has_window(hits[k].pid)) continue;
+            /* a serial port first, then an interface card, then the network */
+            if (pick < 0 || (hits[pick].kind != FS_SERIAL && hits[k].kind == FS_SERIAL) ||
+                (hits[pick].kind == FS_NET && hits[k].kind == FS_DEVICE)) pick = k;
         }
         if (pick < 0 && background) {
             char o[MAX_PATH];
@@ -556,6 +708,9 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             if (hits[pick].kind == FS_DEVICE) {
                 listener_port_hint("");
                 listener_device_hint(hits[pick].handle, hits[pick].port);
+            } else if (hits[pick].kind == FS_NET) {
+                listener_port_hint("");
+                listener_device_hint(0, "");
             } else {
                 listener_port_hint(hits[pick].port);
                 listener_device_hint(0, "");
@@ -627,14 +782,8 @@ int finder_start(int kinds)
                       "Use Settings, \"Start a program\".");
         return 0;
     }
-    if (!(kinds & (FIND_SERIAL | FIND_CARD))) {
-        sb_init(&b, 200);
-        if (kinds & FIND_USB)
-            sb_str(&b, "USB: Tick does not find the program automatically. Use Settings, \"Start a program\".");
-        if ((kinds & FIND_NET) && !(kinds & FIND_USB))
-            sb_str(&b, "Network: use Settings, \"Start a program\", or a mirroring switch with LibreTap.");
-        set_status(g, b.p ? b.p : "");
-        sb_free(&b);
+    if (!(kinds & (FIND_SERIAL | FIND_CARD | FIND_NET))) {
+        set_status(g, "USB: Tick does not find the program automatically. Use Settings, \"Start a program\".");
         return 0;
     }
     a = rt_alloc(sizeof *a);

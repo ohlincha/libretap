@@ -324,9 +324,10 @@ static int device_path(const char *n)
     if (!(n[0] == '\\' && n[1] == '\\' && (n[2] == '.' || n[2] == '?') && n[3] == '\\')) return 0;
     p = n + 4;
     if (p[0] && p[1] == ':') return 0;                       /* \\?\C:\... is a file */
+    if (devname_windows(p) && !devname_usb(p)) return 0;    /* \\?\Nsi, \\?\MountPointManager: Windows' own */
     for (i = 0; skip[i]; i++) {
         const char *a = p, *b = skip[i];
-        while (*b && (*a | 32) == *b) { a++; b++; }
+        while (*b && ((*a >= 'A' && *a <= 'Z') ? *a | 32 : *a) == *b) { a++; b++; }  /* not '\\' | 32 */
         if (!*b && (skip[i][strlen(skip[i]) - 1] == '\\' || !*a || *a == '\\')) return 0;
     }
     return 1;
@@ -796,7 +797,13 @@ static int WINAPI hk_recvfrom(SOCKET s, char *buf, int n, int fl, struct sockadd
 
 /* overlapped WSARecv/WSARecvFrom still pending */
 #define MAXNOV 32
-static struct { LPWSAOVERLAPPED volatile ov; SOCKET s; LPWSABUF b; DWORD nb; u32 call; struct sockaddr *from; LPINT fromlen; } nov[MAXNOV];
+#define NOVB 4
+/* the WSABUF array itself may be gone once WSARecv returns (it often lives on the caller's stack): its entries are
+ * copied; the buffers they point to stay the program's until the receive is finished */
+typedef struct { LPWSAOVERLAPPED volatile ov; SOCKET s; WSABUF b[NOVB]; DWORD nb; u32 call; struct sockaddr *from; LPINT fromlen; } nov_entry;
+static nov_entry nov[MAXNOV];
+
+static volatile LONG nnov;               /* entries in nov[] */
 
 static void nov_add(LPWSAOVERLAPPED ov, SOCKET s, LPWSABUF b, DWORD nb, u32 call, struct sockaddr *from, LPINT fl)
 {
@@ -804,7 +811,11 @@ static void nov_add(LPWSAOVERLAPPED ov, SOCKET s, LPWSABUF b, DWORD nb, u32 call
     lock();
     for (i = 0; i < MAXNOV; i++)
         if (!nov[i].ov || nov[i].ov == ov) {
-            nov[i].s = s; nov[i].b = b; nov[i].nb = nb; nov[i].call = call; nov[i].from = from; nov[i].fromlen = fl;
+            DWORD k;
+            if (!nov[i].ov) nnov++;
+            if (nb > NOVB) nb = NOVB;
+            for (k = 0; k < nb; k++) nov[i].b[k] = b[k];
+            nov[i].s = s; nov[i].nb = nb; nov[i].call = call; nov[i].from = from; nov[i].fromlen = fl;
             nov[i].ov = ov;
             break;
         }
@@ -815,14 +826,37 @@ static void nov_add(LPWSAOVERLAPPED ov, SOCKET s, LPWSABUF b, DWORD nb, u32 call
 static void nov_done(LPWSAOVERLAPPED ov, u32 n)
 {
     int i, e;
+    nov_entry c;
     lock();
     for (i = 0; i < MAXNOV; i++) if (nov[i].ov == ov) break;
     if (i == MAXNOV) { unlock(); return; }
+    c = nov[i];
     nov[i].ov = 0;
+    nnov--;
     unlock();
-    if (n && (e = sock_entry(nov[i].s, 0, 0)) >= 0 && !IsBadReadPtr(nov[i].b, nov[i].nb * sizeof(WSABUF)))
-        net_emit_bufs(REC_NET_RECV, e, nov[i].call, nov[i].b, nov[i].nb, n, 0, nov[i].from,
-                      nov[i].from && nov[i].fromlen && !IsBadReadPtr(nov[i].fromlen, 4) ? *nov[i].fromlen : 0);
+    if (n && (e = sock_entry(c.s, 0, 0)) >= 0)
+        net_emit_bufs(REC_NET_RECV, e, c.call, c.b, c.nb, n, 0, c.from,
+                      c.from && c.fromlen && !IsBadReadPtr(c.fromlen, 4) ? *c.fromlen : 0);
+}
+
+/* Receives that finished without the program asking WSAGetOverlappedResult: WinINet (http:// pages through
+ * Windows) and others learn about them from an I/O completion port or the thread pool, inside Windows.  The
+ * OVERLAPPED then no longer says STATUS_PENDING and holds the byte count.  Checked by the 1 ms poller, and for a
+ * socket just before the program receives on it again or closes it (so its buffer still holds those bytes). */
+static void nov_check(SOCKET s, int all)
+{
+    int i;
+    if (!nnov) return;
+    for (i = 0; i < MAXNOV; i++) {
+        LPWSAOVERLAPPED ov = nov[i].ov;
+        ULONG_PTR st, n;
+        if (!ov || (!all && nov[i].s != s)) continue;
+        if (IsBadReadPtr(ov, sizeof *ov)) { nov_done(ov, 0); continue; }
+        st = ov->Internal;
+        if (st == 0x103) continue;                  /* STATUS_PENDING */
+        n = ov->InternalHigh;
+        nov_done(ov, st == 0 ? (u32)n : 0);
+    }
 }
 
 static int WINAPI hk_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, LPWSAOVERLAPPED ov,
@@ -858,12 +892,15 @@ static int WINAPI hk_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWO
 static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, LPWSAOVERLAPPED ov,
                              LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r = o_WSARecv(s, b, nb, got, fl, ov, cr);
+    int r;
+    if (nnov && R && R->active) nov_check(s, 0);
+    r = o_WSARecv(s, b, nb, got, fl, ov, cr);
     DWORD err = GetLastError();
     int e;
     if (R && R->active && b && nb && (e = sock_entry(s, 0, 0)) >= 0) {
         if (r == 0 && got && *got) net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, *got, 0, 0, 0);
-        else if (r != 0 && err == WSA_IO_PENDING && ov && !cr) nov_add(ov, s, b, nb, CALL_WSARECV, 0, 0);
+        else if (((r != 0 && err == WSA_IO_PENDING) || (r == 0 && !got)) && ov && !cr)  /* count still to come */
+            nov_add(ov, s, b, nb, CALL_WSARECV, 0, 0);
     }
     SetLastError(err);
     return r;
@@ -872,13 +909,16 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
 static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, struct sockaddr *from,
                                  LPINT fromlen, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r = o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);
+    int r;
+    if (nnov && R && R->active) nov_check(s, 0);
+    r = o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);
     DWORD err = GetLastError();
     int e;
     if (R && R->active && b && nb && (e = sock_entry(s, 0, 0)) >= 0) {
         if (r == 0 && got && *got)
             net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, *got, 0, from, from && fromlen ? *fromlen : 0);
-        else if (r != 0 && err == WSA_IO_PENDING && ov && !cr) nov_add(ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
+        else if (((r != 0 && err == WSA_IO_PENDING) || (r == 0 && !got)) && ov && !cr)
+            nov_add(ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
     }
     SetLastError(err);
     return r;
@@ -898,11 +938,17 @@ static int WINAPI hk_closesocket(SOCKET s)
     int i, e = -1;
     int r;
     DWORD err;
+    if (nnov && R && R->active) nov_check(s, 0);          /* receives finished before the close */
     for (i = 0; i < MAXS; i++) if (st[i].s == s) { e = i; break; }
     if (e >= 0 && R && R->active) net_emit(REC_NET_CLOSE, e, CALL_CLOSESOCKET, 0, 0, 0, 0, 0, 0);
     r = o_closesocket(s);
     err = GetLastError();
     if (e >= 0) { lock(); st[e].s = 0; unlock(); }
+    if (nnov) {                                         /* receives still pending end with the socket */
+        lock();
+        for (i = 0; i < MAXNOV; i++) if (nov[i].ov && nov[i].s == s) { nov[i].ov = 0; nnov--; }
+        unlock();
+    }
     for (i = 0; i < 16; i++) if (nonet[i].s == s) nonet[i].s = 0;
     SetLastError(err);
     return r;
@@ -2055,9 +2101,21 @@ static LONG NTAPI nh_NtWaitForMultipleObjects(ULONG n, HANDLE *hs, int type, BOO
     return st;
 }
 
+/* a socket receive Tick saw pending, taken from a completion port (WinINet, the thread pool): its bytes are in the
+ * program's buffer now, before the program has looked at them */
+static void nov_port(PVOID ov, LONG status, ULONG_PTR n)
+{
+    if (ov && nnov && R && R->active) nov_done((LPWSAOVERLAPPED)ov, status == 0 ? (u32)n : 0);
+}
+
+typedef struct { PVOID key, ctx; ULONG_PTR status, info; } tk_ioc_info;     /* FILE_IO_COMPLETION_INFORMATION */
+
 static LONG NTAPI nh_NtRemoveIoCompletion(HANDLE port, PVOID *key, PVOID *ctx, tk_iosb *io, PLARGE_INTEGER to)
 {
     LONG st = t_NtRemoveIoCompletion(port, key, ctx, io, to);
+    DWORD err = GetLastError();
+    if (st == 0 && nnov && ctx && io) nov_port(*ctx, io->u.Status, io->Information);
+    SetLastError(err);
     after_wait();
     return st;
 }
@@ -2065,6 +2123,13 @@ static LONG NTAPI nh_NtRemoveIoCompletion(HANDLE port, PVOID *key, PVOID *ctx, t
 static LONG NTAPI nh_NtRemoveIoCompletionEx(HANDLE port, PVOID info, ULONG n, PULONG got, PLARGE_INTEGER to, BOOLEAN al)
 {
     LONG st = t_NtRemoveIoCompletionEx(port, info, n, got, to, al);
+    DWORD err = GetLastError();
+    if (st == 0 && nnov && info && got) {
+        tk_ioc_info *e = (tk_ioc_info *)info;
+        ULONG i;
+        for (i = 0; i < *got && i < n; i++) nov_port(e[i].ctx, (LONG)e[i].status, e[i].info);
+    }
+    SetLastError(err);
     after_wait();
     return st;
 }
@@ -2189,8 +2254,9 @@ static DWORD WINAPI pend_poller(LPVOID arg)
     (void)arg;
     tick_in();
     for (;;) {
-        Sleep(npend ? 1 : 20);
+        Sleep(npend || nnov ? 1 : 20);
         if (R && R->active) pend_check(4);
+        if (nnov && R && R->active) nov_check(0, 1);
         if (R && R->dev_seq != dev_seen) adopt_devices();   /* Tick named a card's device (again) */
     }
     return 0;
@@ -2337,6 +2403,74 @@ static int ieq(const char *a, const char *b)
 static volatile LONG patched_slots;
 static volatile LONG scan_lock;
 
+static void put_slot(UINT_PTR *slot, void *h)
+{
+    DWORD old;
+    if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old) ||
+        VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) {
+        *slot = (UINT_PTR)h;
+        VirtualProtect(slot, sizeof *slot, old, &old);
+        __sync_fetch_and_add(&patched_slots, 1);
+    }
+}
+
+/* the DLLs whose functions Tick hooks (a delay import from one of them is bound by Tick itself) */
+static int hooked_dll(const char *n)
+{
+    u32 i;
+    if (ieq(n, "wsock32.dll")) return 1;
+    for (i = 0; i < NHOOKS; i++) if (ieq(n, hooks[i].dll)) return 1;
+    for (; *n; n++)                     /* OpenSSL DLLs: ssleay32, libssl32, libssl-1_1, libssl-3, ... */
+        if ((n[0] | 32) == 's' && (n[1] | 32) == 's' && (n[2] | 32) == 'l') return 1;
+        else if ((n[0] | 32) == 'e' && (n[1] | 32) == 'a' && (n[2] | 32) == 'y') return 1;
+    return 0;
+}
+
+/* Delay imports (IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT): Windows' own WinINet (and so every program that fetches
+ * http:// pages through it) takes Winsock this way on Windows 8 and later.  A slot already bound holds the real
+ * address and is replaced like a normal import; a slot not yet bound still points into the module (Windows binds
+ * it at the first call, without GetProcAddress, so Tick would never see it): when its DLL is loaded, Tick binds
+ * it to the hook itself, which is what Windows would do with the real function.  Slots of other functions are
+ * left to Windows. */
+typedef struct { DWORD attrs, name, hmod, iat, nt, bound, unload, stamp; } delay_desc;
+
+static void patch_delay(u8 *base, IMAGE_NT_HEADERS *nt)
+{
+    u32 rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress;
+    u32 size = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].Size;
+    u32 img = nt->OptionalHeader.SizeOfImage;
+    delay_desc *d;
+    if (IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT >= nt->OptionalHeader.NumberOfRvaAndSizes) return;
+    if (!rva || !size || rva >= img) return;
+    for (d = (delay_desc *)(base + rva); !IsBadReadPtr(d, sizeof *d) && d->name; d++) {
+        /* attrs bit 0: fields are RVAs; otherwise (old linkers) addresses */
+        UINT_PTR off = (d->attrs & 1) ? (UINT_PTR)base : 0;
+        const char *dll = (const char *)(off + d->name);
+        UINT_PTR *slot, *name;
+        HMODULE m;
+        if ((d->attrs & 1) && (d->name >= img || d->iat >= img || d->nt >= img)) continue;
+        if (IsBadReadPtr(dll, 2) || !hooked_dll(dll)) continue;
+        m = GetModuleHandleA(dll);
+        slot = (UINT_PTR *)(off + d->iat);
+        name = (UINT_PTR *)(off + d->nt);
+        for (; !IsBadReadPtr(slot, sizeof *slot) && !IsBadReadPtr(name, sizeof *name) && *slot && *name; slot++, name++) {
+            void *h = hook_for(*slot);
+            if (!h && m && *slot >= (UINT_PTR)base && *slot < (UINT_PTR)base + img) {      /* not bound yet */
+                FARPROC f;
+                if (IMAGE_SNAP_BY_ORDINAL(*name))
+                    f = GetProcAddress(m, (LPCSTR)(UINT_PTR)IMAGE_ORDINAL(*name));
+                else {
+                    const char *fn = (const char *)((d->attrs & 1) ? (UINT_PTR)base + *name : *name) + 2;
+                    if (IsBadReadPtr(fn, 2)) continue;
+                    f = GetProcAddress(m, fn);
+                }
+                if (f) h = hook_for((UINT_PTR)f);
+            }
+            if (h) put_slot(slot, h);
+        }
+    }
+}
+
 static void patch_module(u8 *base, u32 region)
 {
     IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
@@ -2346,6 +2480,7 @@ static void patch_module(u8 *base, u32 region)
     if (region < 512 || dos->e_magic != IMAGE_DOS_SIGNATURE || (u32)dos->e_lfanew > region - 256) return;
     nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     if (nt->Signature != IMAGE_NT_SIGNATURE || nt->FileHeader.Machine != MY_MACHINE) return;
+    patch_delay(base, nt);
     rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
     size = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size;
     if (!rva || !size || rva >= nt->OptionalHeader.SizeOfImage) return;
@@ -2354,18 +2489,7 @@ static void patch_module(u8 *base, u32 region)
         if (!d->FirstThunk || d->FirstThunk >= nt->OptionalHeader.SizeOfImage) continue;
         for (slot = (UINT_PTR *)(base + d->FirstThunk); !IsBadReadPtr(slot, sizeof *slot) && *slot; slot++) {
             void *h = hook_for(*slot);
-            if (h) {
-                DWORD old;
-                if (VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old)) {
-                    *slot = (UINT_PTR)h;
-                    VirtualProtect(slot, sizeof *slot, old, &old);
-                    __sync_fetch_and_add(&patched_slots, 1);
-                } else if (VirtualProtect(slot, sizeof *slot, PAGE_EXECUTE_READWRITE, &old)) {
-                    *slot = (UINT_PTR)h;
-                    VirtualProtect(slot, sizeof *slot, old, &old);
-                    __sync_fetch_and_add(&patched_slots, 1);
-                }
-            }
+            if (h) put_slot(slot, h);
         }
     }
 }

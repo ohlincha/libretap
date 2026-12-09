@@ -7,7 +7,7 @@
 volatile long g_frames_stored, g_mark_n, g_sync_n;
 
 #define MAXSRC 32
-static struct { char id[16]; char *json; } srcs[MAXSRC];
+static struct { char id[48]; char *json; } srcs[MAXSRC];     /* ids as long as recev.c makes them (usb-vid_0403-pid_6001) */
 static int nsrc;
 
 static volatile int active;

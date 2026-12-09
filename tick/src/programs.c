@@ -77,11 +77,12 @@ static const char *base_of(const char *p)
     return b;
 }
 
-/* consoles, shells and installers: never offered as "Running" (closing them closes other work) */
+/* consoles, shells, installers and Tick: never offered as "Running" (closing them closes other work) */
 static int shell_like(const char *exe)
 {
     static const char *g[] = {"cmd.exe", "command.com", "conhost.exe", "powershell.exe", "pwsh.exe", "rundll32.exe",
-                              "msiexec.exe", "mmc.exe", "start.exe", "wine.exe", "taskmgr.exe", 0};
+                              "msiexec.exe", "mmc.exe", "start.exe", "wine.exe", "taskmgr.exe",
+                              "tick.exe", "tickeyes.exe", "tickhelper64.exe", 0};     /* and Tick itself */
     int i;
     for (i = 0; g[i]; i++) if (!lstrcmpiA(base_of(exe), g[i])) return 1;
     return 0;

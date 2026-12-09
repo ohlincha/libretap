@@ -64,7 +64,10 @@ release, not from an old stick.
    until NTVDM ends, often only at a restart). Tick 0.8.3 reads a 0.5-0.7 listener's records ("The listener from
    an older Tick ... reading its records"); Tick 0.8.0-0.8.2 recorded nothing from such a program, only "records
    lost" (Frankie, 2026-12-01; `tests/wine-test-oldhook.sh`). The program may be started before or after
-   Record; if it is closed, Tick looks again. Nothing else to choose.
+   Record; if it is closed, Tick looks again. Nothing else to choose. With **Network** ticked (from Tick 0.9.6),
+   Tick looks for a program with a window that talks TCP to the PC's own network segment ("Tick found VENDOR.EXE,
+   talking TCP to 10.10.0.1:8443"); a program found this way is recorded from then on, so to get its first
+   exchange (the connect), start it from Tick (*Start a program...*) or press Record before it connects.
    **Fallback** (Windows 95/98/ME, where Tick cannot find the program itself, or if it does not find it):
    *Settings... > Start a program...* and choose the program: from the list (programs running now, Start menu
    and Desktop shortcuts, installed programs), with **Browse...**, or with **Pick window** (click its window).
@@ -324,6 +327,20 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+Tick 0.9.6 (2026-12-09), *network on real Windows*: in a Windows 10 VM (VirtualBox) an FTIR vendor program that
+talks HTTP to its bench through WinINet was run against an emulated bench. Started from Tick, every request and
+answer was recorded in both directions, byte for byte as the emulator logged them (35 of 35, with the connect
+handshake); attached while running, 154 of 154; found by the new Network finder while recording, 29 of 29 from
+the moment it was found. Before this fix Tick recorded nothing from the attached program and no answers at all:
+WinINet calls Winsock through delay-loaded imports (now patched too) and receives overlapped, finishing through
+the thread pool or a completion port (now read when the receive completes, from a copy of the buffer list). A test
+client using a vendor program's own built-in OpenSSL 1.0.1 (TLS 1.0) against a local TLS server with a test CA,
+started from Tick and attached while running: every decrypted request and answer identical to the server's log,
+plain HTTP on port 80 too, with addresses. Also: Tick refuses to start or attach to itself ("That is Tick
+itself"), named pipes are no longer listed as devices, long device names no longer make duplicate sources.
+`make test` and the Wine suites pass. **Not tested:** the vendor program's own TLS traffic to a real instrument,
+Windows XP and 11 for these changes.
 
 Tick 0.9.5 (2026-12-08), *never security software or background programs*: on Sally's PC (Windows XP) 0.9.4's
 interface-card finder took F-Secure's scanner (it holds `\Device\FSGK0`) for the instrument program and loaded its

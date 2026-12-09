@@ -914,6 +914,23 @@ static u32 exe_machine(const char *exe)
     return h[off + 4] | (u32)h[off + 5] << 8;
 }
 
+/* Tick itself (another copy, or TickEyes): never started or listened to by Tick.  Its listener would hook
+ * that Tick's own calls, and an injection from there would hand the next program addresses that are not
+ * valid in it (seen on Windows 10: the program crashed). */
+static int is_tick(const char *path)
+{
+    const char *b = path, *p;
+    char me[MAX_PATH];
+    for (p = path; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    if (!lstrcmpiA(b, "Tick.exe") || !lstrcmpiA(b, "TickEyes.exe") || !lstrcmpiA(b, "TickHelper64.exe")) return 1;
+    if (GetModuleFileNameA(0, me, sizeof me)) {
+        const char *m = me;
+        for (p = me; *p; p++) if (*p == '\\' || *p == '/') m = p + 1;
+        if (!lstrcmpiA(b, m)) return 1;
+    }
+    return 0;
+}
+
 int launch_program(const char *exe, const char *args, const char *workdir, char *err, u32 errcap)
 {
     char dll[MAX_PATH], dir[MAX_PATH];
@@ -927,6 +944,7 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
     u32 machine = exe_machine(exe);
 
     if (running) { copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
+    if (is_tick(exe)) { copy_str(err, "That is Tick itself.", errcap); return 0; }
     port_hint[0] = 0;                   /* started by Tick: the hook sees the port being opened */
     x64 = machine == 0x8664;
     if (x64 && wow64(GetCurrentProcess()) != 1) {
@@ -1055,6 +1073,7 @@ int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
     HANDLE t;
     if (g_win9x || !crt) { copy_str(err, "Listening to a running program needs Windows NT, 2000 or later.", errcap); return 0; }
     if (running) { copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
+    if (pid == GetCurrentProcessId() || is_tick(name)) { copy_str(err, "That is Tick itself.", errcap); return 0; }
     lock();
     cleanup();
     copy_str(prog_name, name, MAX_PATH);
