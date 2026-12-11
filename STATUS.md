@@ -1,8 +1,8 @@
-Done (2026-12-11): Logic analyser in LibreTap (branch logic-analyser): board detected (1209:3020 / "LogicAnalyzer"), Logic view
-  (Run/Stop, Single, Auto/Normal/Immediate, 10 µs-100 ms, zoom/pan, pulse readout, names, per-channel summary), captures in
-  recordings (kind logic, FORMAT.md), CSV/VCD, LibreTapCLI logic (direct or via the window), simulated board in the demo.
-  Unit + GUI tests pass (15/15 on beryllium); screenshot app/docs/logic-light.png. Tick 0.9.6 / LibreTap 0.1.21 earlier.
+Done (2026-12-11): LibreTap 0.1.22: logic analyser (board detected as 1209:3020 "LogicAnalyzer"; Logic view with Run/Stop,
+  Single, Auto/Normal/Immediate, 10 µs-100 ms, zoom/pan, pulse readout, names, per-channel summary; captures in recordings,
+  CSV/VCD, LibreTapCLI logic, simulated board). 15/15 tests; real board: immediate + Auto captures OK. The board's firmware
+  reports each capture ~2.1 s after arming (its LED loop), so the live view refreshes about every 2 s.
 In progress: -
-Blocked: real-board test of the logic view (board unplugged during the first probe). Not released yet.
-Next: real-board run (LibreTapCLI logic --now / --trigger 1, GUI Run), then release 0.1.22; XP VM + caesium for Tick 0.9.6;
-  later: a voltage side for the board (MicroPython firmware swap), protocol decoders (UART/SPI/I2C).
+Blocked: -
+Next: XP VM + caesium for Tick 0.9.6; later: voltage side for the board (MicroPython swap), protocol decoders, faster refresh
+  (own firmware build without the 2 s poll).
