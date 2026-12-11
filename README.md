@@ -14,6 +14,8 @@ instrument.
 
 ![Compare two moments](app/docs/cora-compare-light.png)
 
+![Logic analyser](app/docs/logic-light.png)
+
 - **Serial tap**: a passive two-lead DB-9 tap and two USB-serial adapters (one per direction). The adapters only
   listen; nothing is ever sent.
 - **USB sniffer**: a Raspberry Pi Pico spliced into the instrument's USB cable (low/full speed). With LibreTap's own
@@ -34,6 +36,14 @@ instrument.
   Tick comes inside LibreTap's installers: *Copy Tick to a USB stick…* (or `LibreTapCLI tick copy FOLDER`) puts it
   on a stick for the old PC. It is also a separate download on the releases page (`Tick-…-Windows.zip`,
   `tick-…-linux-x86_64.tar.gz`), for those who only need Tick.
+- **Logic analyser**: an 8-channel Raspberry Pi Pico board running the open-source LogicAnalyzer firmware
+  (100 MHz, 393 216 samples, inputs buffered by a 74LVC245) shows up under Connections; *Logic view* shows its
+  inputs like a digital scope: **Run** repeats captures several times a second, **Single** takes one; trigger Auto
+  (an edge, else at once after 200 ms), Normal or Immediate; windows from 10 µs to 100 ms; wheel to zoom, drag to
+  move, a readout of the pulse under the mouse (width, period, frequency). Each channel gets a name ("pin 2")
+  and a line: steady high/low, or pulses with the shortest and commonest widths. *Save capture* puts it into the
+  running recording (or a recording of its own); *Export…* writes CSV or VCD (PulseView, GTKWave).
+  `LibreTapCLI logic` does the same from the terminal. The demo has a simulated board.
 - **USBPcap import**: a Wireshark/USBPcap capture made on the instrument PC, only the chosen devices (keyboards
   and USB sticks stay out).
 - **Before and after**: select a message and the screen is shown just before it and just after it, side by side,

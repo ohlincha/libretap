@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ethernet.h"
+#include "logic.h"
 #include "serialtap.h"
 #include "usbpico.h"
 #include "session.h"
@@ -57,6 +58,10 @@ public:
     std::function<QJsonObject(const QJsonObject&)> startHandler;
     // "camera" (picture settings, readability, Optimise, a still; see cameraCommand) when a camera is in use
     std::function<QJsonObject(const QJsonObject&)> cameraHandler;
+    // "logic" (one capture with the logic analyser board the window holds; see LibreTapCLI logic)
+    std::function<QJsonObject(const QJsonObject&)> logicHandler;
+    // A logic analyser capture into the recording (raw/logic_NNN.*, a "logic" event); false when not recording.
+    bool addLogic(const LogicCapture& c, QString* error);
 
 signals:
     void started(const QString& projectFolder);

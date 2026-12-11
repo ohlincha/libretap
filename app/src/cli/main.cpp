@@ -14,6 +14,8 @@
 #include <QJsonDocument>
 #include <QMultiMap>
 #include <QTimer>
+#include <QSettings>
+#include <QFile>
 
 #include <atomic>
 #include <csignal>
@@ -25,6 +27,8 @@
 #include "core/protocol.h"
 #include "core/control.h"
 #include "core/devices.h"
+#include "core/logic.h"
+#include "core/logicboard.h"
 #include "core/ethernet.h"
 #include "core/pcap.h"
 #include "core/usbpcap.h"
@@ -83,6 +87,15 @@ not first (`guess` listens instead of recording). Then `mark` before every chang
   LibreTapCLI camera reset | optimise        camera defaults | set exposure and focus for the screen
   LibreTapCLI camera region auto|whole|X,Y,W,H   where the screen is (fractions of the picture)
   LibreTapCLI camera still FILE.jpg          save the current full-resolution picture
+  LibreTapCLI logic [--now | --trigger CH [--falling]] [--window US] [--wait S] [--names A,B,…] [--name N]
+                     [--csv FILE] [--vcd FILE] [--port P|sim]
+                                             one capture with the logic analyser board (8 channels, up to 100 MHz)
+                                             and a line per channel: steady, or pulses, shortest and commonest
+                                             widths, period. Default: an edge on CH1, else at once after 200 ms;
+                                             --trigger waits for the edge up to --wait S (10). --name saves it as a
+                                             recording; --port sim: the simulated board. When the window's logic
+                                             view is open, its board takes the capture (and --name adds it to the
+                                             window's recording while it records)
   LibreTapCLI tick [copy FOLDER]             the Tick that came with LibreTap; `copy` puts it in FOLDER/Tick
                                              (e.g. a USB stick) to run on the old PC without installing
 
@@ -818,6 +831,98 @@ int cmdControl(const QString& cmd, const QStringList& args) {
     return ans.value(QStringLiteral("ok")).toBool() ? 0 : 1;
 }
 
+int cmdLogic(QStringList args) {
+    auto take = [&](const QString& opt) {
+        const int i = args.indexOf(opt);
+        if (i < 0 || i + 1 >= args.size()) return QString();
+        const QString v = args[i + 1];
+        args.remove(i, 2);
+        return v;
+    };
+    const bool now = args.removeAll(QStringLiteral("--now")) > 0;
+    const bool falling = args.removeAll(QStringLiteral("--falling")) > 0;
+    const QString trig = take(QStringLiteral("--trigger")), window = take(QStringLiteral("--window")), wait = take(QStringLiteral("--wait"));
+    const QString namesArg = take(QStringLiteral("--names")), name = take(QStringLiteral("--name")), port = take(QStringLiteral("--port"));
+    const QString csv = take(QStringLiteral("--csv")), vcd = take(QStringLiteral("--vcd"));
+    if (!args.isEmpty()) return fail(QStringLiteral("unknown argument %1; LibreTapCLI help").arg(args.first()), 2);
+    LogicSettings s;
+    s.mode = now ? LogicMode::Now : trig.isEmpty() ? LogicMode::Auto : LogicMode::Normal;
+    s.channel = trig.isEmpty() ? 0 : trig.toInt() - 1;
+    if (!trig.isEmpty() && (s.channel < 0 || s.channel >= kLogicChannels)) return fail(QStringLiteral("--trigger: a channel 1 to 8"), 2);
+    s.rising = !falling;
+    if (!window.isEmpty()) s.window = window.toDouble() * 1e-6;
+    if (s.window <= 0) return fail(QStringLiteral("--window: microseconds"), 2);
+    const double waitS = wait.isEmpty() ? 10 : wait.toDouble();
+    // the names: given, else the window's
+    QStringList names = QSettings(QStringLiteral("LibreTap"), QStringLiteral("LibreTap")).value(QStringLiteral("logic/names")).toStringList();
+    while (names.size() < kLogicChannels) names << QStringLiteral("CH%1").arg(names.size() + 1);
+    const QStringList given = namesArg.split(QLatin1Char(','));
+    for (int c = 0; c < given.size() && c < kLogicChannels && !namesArg.isEmpty(); ++c)
+        if (!given[c].trimmed().isEmpty()) names[c] = given[c].trimmed();
+    auto report = [&](const LogicCapture& c, const QString& saved) {
+        if (!csv.isEmpty()) {
+            QFile f(csv);
+            if (!f.open(QIODevice::WriteOnly) || f.write(logicCsv(c)) < 0) return fail(QStringLiteral("cannot write %1").arg(csv));
+        }
+        if (!vcd.isEmpty()) {
+            QFile f(vcd);
+            if (!f.open(QIODevice::WriteOnly) || f.write(logicVcd(c)) < 0) return fail(QStringLiteral("cannot write %1").arg(vcd));
+        }
+        if (gJson) {
+            QJsonObject o = logicSummaryJson(c);
+            o.insert(QStringLiteral("ok"), true);
+            o.insert(QStringLiteral("summary"), logicSummaryText(c));
+            if (!saved.isEmpty()) o.insert(QStringLiteral("saved"), saved);
+            outJson(o);
+        } else {
+            out(logicSummaryText(c));
+            if (!saved.isEmpty()) out(QStringLiteral("saved in %1").arg(saved));
+        }
+        return 0;
+    };
+    // the window's board, when its logic view has it open (exports need the samples: done here)
+    if (port.isEmpty() && csv.isEmpty() && vcd.isEmpty()) {
+        QJsonObject req{{QStringLiteral("cmd"), QStringLiteral("logic")}, {QStringLiteral("wait_s"), waitS}, {QStringLiteral("falling"), falling}};
+        if (now) req.insert(QStringLiteral("now"), true);
+        else if (!trig.isEmpty()) req.insert(QStringLiteral("trigger"), s.channel + 1);
+        if (!window.isEmpty()) req.insert(QStringLiteral("window_us"), s.window * 1e6);
+        if (!namesArg.isEmpty()) req.insert(QStringLiteral("names"), QJsonArray::fromStringList(names));
+        if (!name.isEmpty()) req.insert(QStringLiteral("name"), name);
+        QJsonObject ans;
+        QString err;
+        if (controlRequest(req, &ans, &err, int(waitS * 1000) + 15000)) {
+            if (ans.value(QStringLiteral("ok")).toBool()) {
+                if (gJson) outJson(ans);
+                else {
+                    out(ans.value(QStringLiteral("summary")).toString());
+                    if (ans.contains(QStringLiteral("saved"))) out(QStringLiteral("saved in %1").arg(ans.value(QStringLiteral("saved")).toString()));
+                }
+                return 0;
+            }
+            const QString e = ans.value(QStringLiteral("error")).toString();
+            if (!ans.value(QStringLiteral("not_open")).toBool() && !e.startsWith(QLatin1String("no logic analyser")) && !e.startsWith(QLatin1String("unknown command")))
+                return fail(e);
+        }
+    }
+    QString path = port;
+    if (path.isEmpty()) {
+        const auto boards = listLogicBoards();
+        if (boards.empty()) return fail(QStringLiteral("No logic analyser board found (plug it in, or --port P; --port sim for the simulated board)."));
+        path = boards.front().path;
+    }
+    LogicBoard board;
+    QString err;
+    if (!board.open(path, &err) || !board.waitReady(&err)) return fail(err);
+    LogicCapture c;
+    if (!board.capture(s, names, &c, &err, int(waitS * 1000))) return fail(err);
+    board.close();
+    QString saved;
+    if (!name.isEmpty()) {
+        if (!saveLogicRecording(c, name, &saved, &err)) return fail(err);
+    }
+    return report(c, saved);
+}
+
 int cmdPorts(bool all) {
     QJsonObject c = connectionsJson();
     if (all) {
@@ -835,6 +940,8 @@ int cmdPorts(bool all) {
         out(QStringLiteral("  serial  %1  %2").arg(a.toObject().value(QStringLiteral("path")).toString(), a.toObject().value(QStringLiteral("label")).toString()));
     for (const QJsonValue& a : c.value(QStringLiteral("cameras")).toArray())
         out(QStringLiteral("  camera  %1  %2").arg(a.toObject().value(QStringLiteral("id")).toString(), a.toObject().value(QStringLiteral("name")).toString()));
+    for (const QJsonValue& a : c.value(QStringLiteral("logic_boards")).toArray())
+        out(QStringLiteral("  logic   %1  logic analyser board").arg(a.toObject().value(QStringLiteral("path")).toString()));
     for (const QJsonValue& a : c.value(QStringLiteral("usb_sniffers")).toArray())
         out(QStringLiteral("  usb     %1  USB sniffer (Pico)").arg(a.toObject().value(QStringLiteral("path")).toString()));
     for (const QJsonValue& a : c.value(QStringLiteral("interfaces")).toArray())
@@ -1383,6 +1490,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == QLatin1String("guess")) return cmdGuess(raw);
+    if (cmd == QLatin1String("logic")) return cmdLogic(raw);
     if (cmd == QLatin1String("sessions")) return cmdSessions();
     if (cmd == QLatin1String("tick")) return cmdTick(raw);
     if (cmd == QLatin1String("camera")) return cmdCamera(raw);
