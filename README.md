@@ -2,7 +2,7 @@
 
 **Your instrument outlived its computer.**
 
-**Latest release: [0.1.21](https://github.com/ohlincha/libretap/releases/latest)** (9 December 2026): installers for Windows, macOS and Linux.
+**Latest release: [0.1.22](https://github.com/ohlincha/libretap/releases/latest)** (11 December 2026): installers for Windows, macOS and Linux.
 
 LibreTap liberates old lab instruments from the old PCs that run their vendor software. While an operator uses the
 vendor program as usual, LibreTap listens on a laptop: passive sniffers record every byte between the PC and the
@@ -39,7 +39,7 @@ instrument.
 - **Logic analyser**: an 8-channel Raspberry Pi Pico board running the open-source LogicAnalyzer firmware
   (100 MHz, 393 216 samples, inputs buffered by a 74LVC245) shows up under Connections; *Logic view* shows its
   inputs like a digital scope: **Run** repeats captures several times a second, **Single** takes one; trigger Auto
-  (an edge, else at once after 200 ms), Normal or Immediate; windows from 10 µs to 100 ms; wheel to zoom, drag to
+  (an edge, else at once after 2.5 s; the board reports a capture about every 2 s), Normal or Immediate; windows from 10 µs to 100 ms; wheel to zoom, drag to
   move, a readout of the pulse under the mouse (width, period, frequency). Each channel gets a name ("pin 2")
   and a line: steady high/low, or pulses with the shortest and commonest widths. *Save capture* puts it into the
   running recording (or a recording of its own); *Export…* writes CSV or VCD (PulseView, GTKWave).

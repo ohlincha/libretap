@@ -91,7 +91,7 @@ not first (`guess` listens instead of recording). Then `mark` before every chang
                      [--csv FILE] [--vcd FILE] [--port P|sim]
                                              one capture with the logic analyser board (8 channels, up to 100 MHz)
                                              and a line per channel: steady, or pulses, shortest and commonest
-                                             widths, period. Default: an edge on CH1, else at once after 200 ms;
+                                             widths, period. Default: an edge on CH1, else at once after 2.5 s;
                                              --trigger waits for the edge up to --wait S (10). --name saves it as a
                                              recording; --port sim: the simulated board. When the window's logic
                                              view is open, its board takes the capture (and --name adds it to the

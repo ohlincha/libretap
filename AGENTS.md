@@ -54,7 +54,7 @@ LibreTapCLI camera set exposure_auto=1 exposure=120 focus_auto=1 …        chan
 LibreTapCLI camera region auto|whole|X,Y,W,H | still FILE.jpg              where the screen is | the current picture
 ```
 
-`logic`: default an edge on CH1, falling back to an immediate capture after 200 ms (a quiet line still gives a
+`logic`: default an edge on CH1, falling back to an immediate capture after 2.5 s (the board firmware reports any capture about 2.1 s after arming) (a quiet line still gives a
 picture); `--trigger CH` waits for that channel's edge up to `--wait` seconds (10), `--now` captures at once.
 Windows 10 µs to 3.9 ms at 100 MHz, longer ones (to 100 ms) at a lower rate. Each channel's line says *steady
 high/low* or *N pulses · commonest widths · shortest high/low · every T (f) · % high*. Floating (unconnected)

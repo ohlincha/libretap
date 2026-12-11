@@ -13,8 +13,10 @@ namespace lt {
 namespace {
 constexpr int kIdentifyMs = 2000;
 constexpr int kArmMs = 1500;
-constexpr int kAutoMs = 200;          // Auto: no edge this long → capture at once
-constexpr int kImmediateMs = 300;     // an immediate capture that does not fire: try CH8's other level
+// The board's firmware checks for a finished capture only every ~2 s (LED blink loop), so every capture,
+// triggered or not, reports about 2.1 s after it was armed (measured on the real board).
+constexpr int kAutoMs = 2600;         // Auto: no edge by the time the board would have reported → capture at once
+constexpr int kImmediateMs = 3000;    // an immediate capture that does not fire: try CH8's other level
 constexpr int kQuietMs = 80;          // after stopping the board: this long without bytes
 constexpr int kStallMs = 3000;        // receiving: no bytes this long → give up
 }  // namespace
