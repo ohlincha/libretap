@@ -3,7 +3,7 @@
 // hardware: pulses, a serial line, a square wave and clock bursts on CH1-CH5, the same protocol in memory).
 //
 // One capture at a time: acquire() arms the board and captured() brings the samples. The trigger modes:
-//   Auto    an edge on the chosen channel; when none comes within 200 ms, the board is stopped and captures at
+//   Auto    an edge on the chosen channel; when none comes within 2.5 s, the board is stopped and captures at
 //           once, so a repeating view never freezes on a quiet line
 //   Normal  waits for the edge (cancel() stops waiting)
 //   Now     captures at once (a one-channel pattern on CH8 at its present level)

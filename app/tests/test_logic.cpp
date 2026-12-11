@@ -190,8 +190,8 @@ private slots:
         LogicCapture c;
         QElapsedTimer t;
         t.start();
-        QVERIFY2(b.capture(s, {}, &c, &err, 3000), qPrintable(err));
-        QVERIFY(t.elapsed() < 1500);
+        QVERIFY2(b.capture(s, {}, &c, &err, 8000), qPrintable(err));
+        QVERIFY(t.elapsed() < 4500);
         QVERIFY(!c.triggered);
         QCOMPARE(c.triggerText, QStringLiteral("immediate"));
         // the board was told to stop waiting (0xFF) before the immediate request
