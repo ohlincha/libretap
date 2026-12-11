@@ -18,6 +18,7 @@ public:
     // Creates the folder (and frames/, raw/) and writes session.json with these fields added to the standard ones.
     bool create(const QString& folder, const QJsonObject& meta, QString* error);
     void setSources(const QJsonArray& sources);   // rewrites session.json
+    QJsonArray sources() const { return meta_.value(QStringLiteral("sources")).toArray(); }
     // Appends one event line and flushes it. Returns the line written (without the newline) as an object.
     QJsonObject event(double t, const QString& kind, const QJsonObject& fields = {});
     // Ends the session: session.json gets "ended" and these fields.

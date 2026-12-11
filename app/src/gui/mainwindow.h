@@ -33,6 +33,8 @@ class ControlServer;
 
 namespace lt::gui {
 
+class LogicPage;
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -47,6 +49,8 @@ public:
     bool addSession(const QString& folder);   // "Add Tick session…" without the dialog
     void showRecordPage();
     void showTimelinePage();
+    void showLogicPage();                       // the logic analyser (the simulated board in the demo)
+    LogicPage* logicPage() const { return logic_; }
     void setTimelineTime(double t);
     Recorder& recorder() { return rec_; }
     CameraFeed& camera() { return feed_; }
@@ -105,6 +109,10 @@ private:
     QComboBox* ifaceBox_ = nullptr;
     QPushButton* switchHelp_ = nullptr;
     QString picoPort_;               // the Pico found, if any
+    QLabel *logicDot_ = nullptr, *logicText_ = nullptr;
+    QPushButton* logicOpen_ = nullptr;
+    QString logicPort_;              // the logic analyser board found, if any
+    LogicPage* logic_ = nullptr;
     QComboBox* cameraBox_ = nullptr;
     QPushButton *record_ = nullptr, *mark_ = nullptr, *sync_ = nullptr;
     QLineEdit* note_ = nullptr;

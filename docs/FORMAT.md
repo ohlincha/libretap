@@ -68,6 +68,7 @@ Source kinds:
 | `ethernet` | LibreTap | pcapng in `raw/`; `data` per TCP chunk / UDP datagram, `packet` summaries (below) |
 | `usbpcap` | LibreTap (import) | a Windows USBPcap capture read in: the same `usb` / `data` events as `usb-pico` |
 | `camera` | LibreTap | stills of the instrument PC's screen |
+| `logic` | LibreTap | logic analyser captures (8 digital inputs): `logic` events, samples in `raw/logic_NNN.bin` (below) |
 | `screen` | Tick | screenshots (full frames and changed regions) |
 | `api-serial` | Tick | calls the vendor program makes on a COM port |
 | `api-net` | Tick | socket calls (send/recv/connect); with `"tls": true`, decrypted TLS (SSL_read/SSL_write) |
@@ -173,6 +174,28 @@ and cut into chunks like the serial tap; UDP is one `data` event per datagram. `
 `conn` is always written PC side first. Source entry: `{"id":"eth","kind":"ethernet","interface":"eno1",
 "instrument_ip":"192.168.0.20","names":{"a":"PC","b":"Instrument"},"raw":"raw/eth_*.pcapng","gap_ms":20}`. Packet
 times are the capturing computer's clock, the same clock as the other LibreTap events.
+
+Logic analyser (`logic`, LibreTap): an 8-channel Pico board (the open LogicAnalyzer firmware, protocol 6). Each
+saved capture is one `logic` event and two files: `raw/logic_NNN.bin`, one byte per sample (bit n = channel n,
+CH1 = bit 0), and `raw/logic_NNN.json`, its description. `t` is when the capture arrived at the laptop (the trigger
+was at most the window's length plus the transfer time, about 0.6 s for a full buffer, earlier).
+
+```jsonc
+{"t":…,"kind":"logic","src":"logic","file":"raw/logic_001.bin","meta":"raw/logic_001.json","samples":390000,
+ "rate_hz":100000000,"text":"3.9 ms at 100 MHz, rising edge on CH1"}
+// raw/logic_001.json
+{"format":"libretap-logic","version":1,"samples":390000,"rate_hz":100000000,
+ "trigger_index":39000,                  // the sample where the trigger edge is (10 for an immediate capture)
+ "valid_from":0,                         // samples before this were not filled by the board (they read 0): no data
+ "triggered":true,"trigger":"rising edge on CH1",   // "immediate" when captured at once
+ "t":1796031300.1,"board":"LOGIC_ANALYZER_PICO_2_V6_0","port":"/dev/ttyACM0",
+ "channels":[{"bit":0,"name":"pin 1","shown":true}, …],   // the names given in LibreTap, all 8 channels
+ "summary":"…"}                          // the per-channel summary as text
+```
+
+Source entry: `{"id":"logic","kind":"logic","label":"Logic analyser board","board":"LOGIC_ANALYZER_PICO_2_V6_0",
+"port":"/dev/ttyACM0"}` (`"demo": true` and `"simulated": true` in the capture for the simulated board). A capture
+saved while nothing is recorded becomes a recording of its own (`<date-time>-logic`) with just that event.
 
 Screen frames: the first frame and every Nth (default every 60th stored frame) are `full: true`; the others are
 changed regions to be painted over the previous picture. A reader rebuilds the screen at time T by taking the

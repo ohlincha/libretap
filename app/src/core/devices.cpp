@@ -52,6 +52,7 @@ std::vector<Adapter> listAdapters(bool all) {
         a.manufacturer = i.manufacturer();
         a.serial = i.serialNumber();
         if (a.vid == 0x2e8a || a.description.contains(QLatin1String("niffer"))) continue;   // a Pico is the USB sniffer, not a tap line
+        if (isLogicBoard(a.vid, a.pid, a.description)) continue;                           // nor is the logic analyser
         if (a.usb || all) out.push_back(a);
     }
     for (const QString& f : qEnvironmentVariable("LIBRETAP_FAKE_ADAPTERS").split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
@@ -73,7 +74,7 @@ std::vector<Adapter> listPicos() {
     std::vector<Adapter> out;
     for (const QSerialPortInfo& i : QSerialPortInfo::availablePorts()) {
         const bool pico = (i.hasVendorIdentifier() && i.vendorIdentifier() == 0x2e8a) || i.description().contains(QLatin1String("niffer"));
-        if (!pico) continue;
+        if (!pico || i.manufacturer().contains(QLatin1String("MicroPython"))) continue;   // a Pico running MicroPython is no sniffer
         Adapter a;
         a.path = i.systemLocation();
         a.port = i.portName();
@@ -92,6 +93,30 @@ std::vector<Adapter> listPicos() {
         a.chip = QStringLiteral("Raspberry Pi Pico");
         a.description = QStringLiteral("usb-sniffer-lite");
         a.usb = true;
+        out.push_back(a);
+    }
+    return out;
+}
+
+bool isLogicBoard(int vid, int pid, const QString& description) {
+    return (vid == 0x1209 && pid == 0x3020) || description.contains(QLatin1String("LogicAnalyzer"));
+}
+
+std::vector<Adapter> listLogicBoards() {
+    std::vector<Adapter> out;
+    for (const QSerialPortInfo& i : QSerialPortInfo::availablePorts()) {
+        const int vid = i.hasVendorIdentifier() ? i.vendorIdentifier() : 0, pid = i.hasProductIdentifier() ? i.productIdentifier() : 0;
+        if (!isLogicBoard(vid, pid, i.description())) continue;
+        Adapter a;
+        a.path = i.systemLocation();
+        a.port = i.portName();
+        a.usb = true;
+        a.vid = vid;
+        a.pid = pid;
+        a.chip = QStringLiteral("Raspberry Pi Pico");
+        a.description = i.description();
+        a.manufacturer = i.manufacturer();
+        a.serial = i.serialNumber();
         out.push_back(a);
     }
     return out;
@@ -134,7 +159,8 @@ QJsonObject connectionsJson() {
     const TapGuess g = guessTap(ad);
     const QString camSentence = cams.empty() ? QStringLiteral("No camera found (not needed when Tick records the screen on the instrument PC).")
                                              : QStringLiteral("Camera: %1.").arg(cams.front().name);
-    QJsonArray picos, ifaces;
+    QJsonArray picos, ifaces, logic;
+    for (const Adapter& a : listLogicBoards()) logic.append(a.toJson());
     for (const Adapter& a : listPicos()) picos.append(a.toJson());
     for (const NetInterface& n : listInterfaces()) ifaces.append(QJsonObject{{QStringLiteral("name"), n.name}, {QStringLiteral("label"), n.label}, {QStringLiteral("wired"), n.wired}, {QStringLiteral("up"), n.up}});
     const CaptureAccess acc = captureAccess();
@@ -142,10 +168,14 @@ QJsonObject connectionsJson() {
     if (!picos.isEmpty())
         sentences.append(picoSentence(picos.first().toObject().value(QStringLiteral("port")).toString(),
                                       picos.first().toObject().value(QStringLiteral("description")).toString()));
+    if (!logic.isEmpty())
+        sentences.append(QStringLiteral("Logic analyser board on %1 (LibreTapCLI logic, or Logic view in the window).")
+                             .arg(logic.first().toObject().value(QStringLiteral("port")).toString()));
     sentences.append(acc.sentence);
     return {{QStringLiteral("adapters"), adapters},
             {QStringLiteral("cameras"), cameras},
             {QStringLiteral("usb_sniffers"), picos},
+            {QStringLiteral("logic_boards"), logic},
             {QStringLiteral("interfaces"), ifaces},
             {QStringLiteral("ethernet"), QJsonObject{{QStringLiteral("ok"), acc.ok}, {QStringLiteral("dumpcap"), acc.program}, {QStringLiteral("via_sg"), acc.viaSg}}},
             {QStringLiteral("tap"), QJsonObject{{QStringLiteral("ready"), g.ready}, {QStringLiteral("a"), g.a}, {QStringLiteral("b"), g.b}}},

@@ -125,6 +125,9 @@ RowText describe(const Project& p, const TItem& i) {
         r.who = QStringLiteral("USB");
         r.text = e.str("what");
         r.hex = hexView(e.bytes());
+    } else if (e.kind == QLatin1String("logic")) {
+        r.who = QStringLiteral("Logic analyser");
+        r.text = e.str("text");
     } else if (e.kind == QLatin1String("packet")) {
         r.who = QStringLiteral("Network");
         r.text = e.str("text");

@@ -11,11 +11,13 @@
 //   LIBRETAP_SHOT_SIZE=WxH                 window size
 //   LIBRETAP_SHOT_PROTOCOL=file.json       load a protocol description
 //   LIBRETAP_SHOT_VIEW=compare,A,B | exchanges | hints   open that analysis window (screenshot it)
+//   LIBRETAP_SHOT_LOGIC=run|single          open the logic view (with --demo: the simulated board) and capture
 #include <QApplication>
 #include <QDialog>
 #include <QTimer>
 
 #include "core/util.h"
+#include "logicview.h"
 #include "mainwindow.h"
 #include "splash.h"
 #include "theme.h"
@@ -61,6 +63,13 @@ int main(int argc, char** argv) {
             else if (v == QLatin1String("hints")) w.showHints();
         }
         if (const QString add = qEnvironmentVariable("LIBRETAP_SHOT_ADD"); !add.isEmpty()) w.addSession(add);
+        if (const QString lg = qEnvironmentVariable("LIBRETAP_SHOT_LOGIC"); !lg.isEmpty()) {   // testing: run | single
+            w.showLogicPage();
+            QTimer::singleShot(400, &w, [&w, lg] {
+                if (lg == QLatin1String("run")) w.logicPage()->run();
+                else w.logicPage()->single();
+            });
+        }
     });
     const QString shot = qEnvironmentVariable("LIBRETAP_SHOT");
     if (!shot.isEmpty()) {
