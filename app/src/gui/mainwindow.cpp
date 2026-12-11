@@ -47,6 +47,7 @@
 #include "core/util.h"
 #include "splash.h"
 #include "analysisviews.h"
+#include "logicview.h"
 #include "core/analysis.h"
 #include "theme.h"
 
@@ -125,6 +126,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     pages_ = new QStackedWidget;
     pages_->addWidget(buildRecordPage());
     pages_->addWidget(buildTimelinePage());
+    logic_ = new LogicPage(&rec_);
+    pages_->addWidget(logic_);
+    connect(pages_, &QStackedWidget::currentChanged, this, [this](int i) {
+        if (i != 2) logic_->leave();   // the port is free for LibreTapCLI logic
+    });
+    connect(logic_, &LogicPage::closeRequested, this, &MainWindow::showRecordPage);
+    connect(logic_, &LogicPage::message, this, [this](const QString& t) { statusBar()->showMessage(t, 15000); });
     auto* central = new QWidget;
     auto* cv = new QVBoxLayout(central);
     cv->setContentsMargins(0, 0, 0, 0);
@@ -213,6 +221,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         return o;
     };
     rec_.cameraHandler = [this](const QJsonObject& r) { return cameraCommand(&feed_, r); };
+    rec_.logicHandler = [this](const QJsonObject& r) { return logic_->controlCommand(r); };
     control_ = std::make_unique<ControlServer>([this](const QJsonObject& r) { return rec_.handleCommand(r); });
     if (!control_->listen(&controlProblem_)) statusBar()->showMessage(controlProblem_);
     else statusBar()->showMessage(QStringLiteral("LibreTapCLI can control this window."));
@@ -433,7 +442,20 @@ QWidget* MainWindow::buildRecordPage() {
     cl->addWidget(ethDot_, 7, 0, Qt::AlignTop);
     cl->addLayout(ethRow, 7, 1);
     cl->addWidget(ethText_, 8, 1);
-    cl->addWidget(demoButton_, 9, 1, Qt::AlignLeft);
+    // the logic analyser board (shown when one is plugged in, and in the demo)
+    logicDot_ = dot();
+    logicText_ = new QLabel;
+    logicText_->setWordWrap(true);
+    logicOpen_ = new QPushButton(QStringLiteral("Logic view"));
+    logicOpen_->setToolTip(QStringLiteral("See the board's eight inputs as traces, like a scope"));
+    connect(logicOpen_, &QPushButton::clicked, this, &MainWindow::showLogicPage);
+    auto* logicRow = new QHBoxLayout;
+    logicRow->setSpacing(8);
+    logicRow->addWidget(logicText_, 1);
+    logicRow->addWidget(logicOpen_);
+    cl->addWidget(logicDot_, 9, 0, Qt::AlignTop);
+    cl->addLayout(logicRow, 9, 1);
+    cl->addWidget(demoButton_, 10, 1, Qt::AlignLeft);
     sideScroll->setWidget(conn);
     sideScroll->setMinimumWidth(520);
     side->addWidget(sideScroll, 1);   // only the connections scroll; Record and Mark stay in view
@@ -607,6 +629,22 @@ QWidget* MainWindow::buildTimelinePage() {
     };
     connect(prev, &QPushButton::clicked, this, [step] { step(-1); });
     connect(next, &QPushButton::clicked, this, [step] { step(+1); });
+    connect(rowView_, &QTableView::doubleClicked, this, [this](const QModelIndex& i) {   // a logic capture: show it
+        if (!i.isValid() || size_t(i.row()) >= tl_.rows.size()) return;
+        const TItem& it = tl_.rows[size_t(i.row())];
+        const Session& ss = project_.sessions[size_t(it.s)].session;
+        const Event& ev = ss.events[size_t(it.e)];
+        if (ev.kind != QLatin1String("logic")) return;
+        LogicCapture c;
+        QString err;
+        if (!loadLogicCapture(ss.folder, ev.o, &c, &err)) {
+            statusBar()->showMessage(err, 10000);
+            return;
+        }
+        pages_->setCurrentIndex(2);
+        headerSub_->setText(QStringLiteral("Logic analyser"));
+        logic_->showCapture(c);
+    });
     connect(rowView_->selectionModel(), &QItemSelectionModel::currentRowChanged, this, [this](const QModelIndex& i) {
         if (syncingSelection_ || !i.isValid()) return;
         syncingSelection_ = true;
@@ -668,6 +706,20 @@ void MainWindow::refreshConnections() {
     if (usbShown) {
         usbText_->setText(picoSentence(picos.front().port, picos.front().description).replace(QStringLiteral("USB sniffer ready"), QStringLiteral("<b>USB sniffer ready</b>")));
         setDot(usbDot_, "ok");
+    }
+    // logic analyser
+    {
+        const auto boards = listLogicBoards();
+        logicPort_ = boards.empty() ? QString() : boards.front().path;
+        const bool shown = demo_ || !boards.empty();
+        logicDot_->setVisible(shown);
+        logicText_->setVisible(shown);
+        logicOpen_->setVisible(shown);
+        if (shown) {
+            logicText_->setText(demo_ ? QStringLiteral("<b>Logic analyser:</b> a simulated board.")
+                                      : QStringLiteral("<b>Logic analyser board</b> on %1.").arg(boards.front().port));
+            setDot(logicDot_, "ok");
+        }
     }
     // network
     {
@@ -1173,6 +1225,12 @@ void MainWindow::showRecordPage() {
 }
 
 void MainWindow::showTimelinePage() { pages_->setCurrentIndex(1); }
+
+void MainWindow::showLogicPage() {
+    pages_->setCurrentIndex(2);
+    headerSub_->setText(QStringLiteral("Logic analyser"));
+    logic_->enter(demo_ ? QStringLiteral("sim") : logicPort_);
+}
 
 bool MainWindow::openRecording(const QString& path) {
     Project p;
