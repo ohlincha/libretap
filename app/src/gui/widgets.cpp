@@ -108,6 +108,9 @@ Row rowFromEvent(const QJsonObject& e, const QJsonObject& names) {
     } else if (r.kind == QLatin1String("error")) {
         r.who = QStringLiteral("Problem");
         r.text = e.value(QStringLiteral("text")).toString();
+    } else if (r.kind == QLatin1String("logic")) {
+        r.who = QStringLiteral("Logic analyser");
+        r.text = e.value(QStringLiteral("text")).toString();
     } else {
         r.who = QStringLiteral("Note");
         r.text = e.value(QStringLiteral("text")).toString();

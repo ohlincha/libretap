@@ -108,12 +108,12 @@ QPushButton#link:hover { text-decoration: underline; }
 QPushButton#suggested { background: %ACCBG%; color: white; }
 QPushButton#suggested:hover { background: %ACCHOVER%; }
 
-QPushButton#record { background: %ACCBG%; color: white; border-radius: 14px; font-size: 17pt; font-weight: 800; padding: 10px; }
-QPushButton#record:hover { background: %ACCHOVER%; }
-QPushButton#record:pressed { background: %ACCPRESSED%; }
-QPushButton#record[recording="true"] { background: %REC%; }
-QPushButton#record[recording="true"]:hover { background: %RECHOVER%; }
-QPushButton#record:disabled { background: %SUBTLEDIS%; color: %DISABLED%; }
+QPushButton#record, QPushButton#run { background: %ACCBG%; color: white; border-radius: 14px; font-size: 17pt; font-weight: 800; padding: 10px; }
+QPushButton#record:hover, QPushButton#run:hover { background: %ACCHOVER%; }
+QPushButton#record:pressed, QPushButton#run:pressed { background: %ACCPRESSED%; }
+QPushButton#record[recording="true"], QPushButton#run[recording="true"] { background: %REC%; }
+QPushButton#record[recording="true"]:hover, QPushButton#run[recording="true"]:hover { background: %RECHOVER%; }
+QPushButton#record:disabled, QPushButton#run:disabled { background: %SUBTLEDIS%; color: %DISABLED%; }
 QPushButton#mark { background: %MARKSOFT%; color: %MARKFG%; border-radius: 10px; font-size: 12pt; font-weight: 700; padding: 9px; }
 QPushButton#mark:hover { background: %MARKHOVER%; }
 QPushButton#mark:disabled { background: %SUBTLEDIS%; color: %DISABLED%; }

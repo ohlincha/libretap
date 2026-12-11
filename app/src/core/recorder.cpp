@@ -120,6 +120,17 @@ int Recorder::sync() {
     return syncs_;
 }
 
+bool Recorder::addLogic(const LogicCapture& c, QString* error) {
+    if (!writer_) {
+        if (error) *error = QStringLiteral("not recording");
+        return false;
+    }
+    QJsonObject ev;
+    if (!writeLogicCapture(writer_.get(), c, &ev, error)) return false;
+    emit recorded(ev);
+    return true;
+}
+
 double Recorder::elapsed() const { return writer_ ? clock_.elapsed() / 1000.0 : lastElapsedMs_ / 1000.0; }
 
 QJsonObject Recorder::status() const {
@@ -169,11 +180,15 @@ QJsonObject Recorder::handleCommand(const QJsonObject& req) {
         if (!startHandler) return fail(QStringLiteral("this recorder cannot be started remotely"));
         return startHandler(req);
     }
+    if (cmd == QLatin1String("logic")) {
+        if (!logicHandler) return fail(QStringLiteral("no logic analyser in this LibreTap"));
+        return logicHandler(req);
+    }
     if (cmd == QLatin1String("camera")) {
         if (!cameraHandler) return fail(QStringLiteral("no camera in this LibreTap"));
         return cameraHandler(req);
     }
-    return fail(QStringLiteral("unknown command '%1' (status, start, mark, sync, stop, camera)").arg(cmd));
+    return fail(QStringLiteral("unknown command '%1' (status, start, mark, sync, stop, camera, logic)").arg(cmd));
 }
 
 }  // namespace lt

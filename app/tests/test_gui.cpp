@@ -10,12 +10,14 @@
 #include <QComboBox>
 #include <QSignalSpy>
 #include <QDialog>
+#include <QJsonDocument>
 #include <QSlider>
 
 #include <atomic>
 #include <thread>
 
 #include "core/control.h"
+#include "gui/logicview.h"
 #include "gui/mainwindow.h"
 #include "gui/splash.h"
 #include "synth.h"
@@ -93,6 +95,49 @@ private slots:
         QCOMPARE(dark.size(), QSize(gui::kSplashW, gui::kSplashH));
         QVERIFY(dark != light);
         QVERIFY(!gui::drawIcon(64).isNull());
+    }
+
+    // the logic view on the simulated board: Single, Run/Stop, the control socket, Save capture into a recording
+    void logicView() {
+        gui::MainWindow w;
+        w.resize(1536, 864);
+        w.show();
+        w.setDemo(true);
+        w.showLogicPage();
+        gui::LogicPage* page = w.logicPage();
+        QTRY_VERIFY_WITH_TIMEOUT(page->board().isReady(), 3000);
+        auto* run = w.findChild<QPushButton*>(QStringLiteral("run"));
+        QVERIFY(run && run->isEnabled());
+        page->single();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->view()->capture().empty(), 3000);
+        QTRY_VERIFY(!page->board().busy());
+        QSignalSpy caps(&page->board(), &LogicBoard::captured);
+        run->click();
+        QVERIFY(page->running());
+        QVERIFY(run->text().contains(QStringLiteral("Stop")));
+        QTRY_VERIFY_WITH_TIMEOUT(caps.count() >= 3, 5000);   // repeats by itself
+        run->click();
+        QVERIFY(!page->running());
+        QTRY_VERIFY(!page->board().busy());
+        QVERIFY(run->text().contains(QStringLiteral("Run")));
+        // an agent asks the window's board for a capture
+        QJsonObject ans;
+        QString err;
+        QVERIFY2(ask({{QStringLiteral("cmd"), QStringLiteral("logic")}, {QStringLiteral("trigger"), 1}, {QStringLiteral("window_us"), 20}}, &ans, &err), qPrintable(err));
+        QVERIFY2(ans.value(QStringLiteral("ok")).toBool(), qPrintable(QJsonDocument(ans).toJson()));
+        QCOMPARE(ans.value(QStringLiteral("samples")).toInt(), 2000);
+        QVERIFY(ans.value(QStringLiteral("summary")).toString().contains(QStringLiteral("40 ns")));
+        // saved on its own (not recording): a recording with the capture, which the timeline lists
+        QString where;
+        QVERIFY(page->saveCapture(&where));
+        Project p;
+        QVERIFY(Project::load(where, &p, &err));
+        QCOMPARE(p.sessions.front().session.count(QStringLiteral("logic")), 1);
+        // leaving the page lets the port go
+        w.showRecordPage();
+        QVERIFY(!page->board().isOpen());
+        QVERIFY(ask({{QStringLiteral("cmd"), QStringLiteral("logic")}}, &ans, &err));
+        QVERIFY(ans.value(QStringLiteral("not_open")).toBool());
     }
 
     void recordAndReview() {

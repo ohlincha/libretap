@@ -16,6 +16,9 @@ LibreTap window or `LibreTapCLI record` listens on a local socket, so the same c
   - **Ethernet**: a mirroring switch (TL-SG105E) and Wireshark's dumpcap; TCP/UDP conversations.
   - **camera**: stills of the instrument PC's screen.
   - **USBPcap import**: a capture made with Wireshark/USBPcap on the instrument PC.
+  - **logic analyser**: an 8-channel Pico board (open LogicAnalyzer firmware, up to 100 MHz) on the instrument's
+    signal lines: what the lines do electrically (which pins carry pulses, how wide, how often) before or instead
+    of decoding bytes.
 - **Tick** (`tick/`): a small program for the instrument PC itself (Windows 2000–11, Linux): records its screen and
   the vendor program's serial port calls into the same format. Its session folders are added to a LibreTap
   recording; the clocks are matched from the traffic both saw (or Sync presses). With Network (Tick 0.9) it also
@@ -43,11 +46,24 @@ LibreTapCLI tail [REC] [--since-mark N] [--all]   follow a recording live: new m
 LibreTapCLI relabel REC --names A,B | --swap      fix the two sides' names afterwards (bytes untouched)
 LibreTapCLI import REC TICK_SESSION [--offset S]   add a Tick session and match the clocks (or set the offset)
 LibreTapCLI import-usbpcap FILE --device VID:PID … [--hubs]               a USBPcap capture, chosen devices only
+LibreTapCLI logic [--now | --trigger CH [--falling]] [--window US] [--wait S] [--names A,B,…] [--name N]
+                  [--csv F] [--vcd F] [--port P|sim]   one logic analyser capture + a line per channel
 LibreTapCLI camera [--id ID] [--json]        camera picture: readability of the screen's text, screen region, settings
 LibreTapCLI camera optimise | reset          set exposure and focus for the screen | camera defaults
 LibreTapCLI camera set exposure_auto=1 exposure=120 focus_auto=1 …        change settings (Linux cameras; saved)
 LibreTapCLI camera region auto|whole|X,Y,W,H | still FILE.jpg              where the screen is | the current picture
 ```
+
+`logic`: default an edge on CH1, falling back to an immediate capture after 2.5 s (the board firmware reports any capture about 2.1 s after arming) (a quiet line still gives a
+picture); `--trigger CH` waits for that channel's edge up to `--wait` seconds (10), `--now` captures at once.
+Windows 10 µs to 3.9 ms at 100 MHz, longer ones (to 100 ms) at a lower rate. Each channel's line says *steady
+high/low* or *N pulses · commonest widths · shortest high/low · every T (f) · % high*. Floating (unconnected)
+inputs next to a busy one show short pulses of 10–30 ns after its edges: crosstalk, not signal; a wired line
+gives clean, repeating widths. The board's first pre-trigger samples can come back all 0 (not filled): they
+are left out (`valid_from`) and shown as *no data*. `--name N` saves the capture as a recording; when the
+window's logic view is open, its board takes the capture (and `--name` adds it to the window's recording while
+it records). `--port sim` is the simulated board (pulses on CH1, a 115200-baud line on CH2, a 10 kHz square on
+CH3, clock bursts on CH4, crosstalk on CH5). The board only listens; `logic` never drives a line.
 
 `camera` talks to the running window or recorder when there is one (otherwise it opens the camera itself). Check
 the verdict before recording: anything but "Text readable" means the stills will not show the settings; run

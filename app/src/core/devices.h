@@ -26,6 +26,10 @@ struct Adapter {
 // LIBRETAP_FAKE_PICO=path adds one (a pseudo-terminal in tests).
 std::vector<Adapter> listPicos();
 
+// The logic analyser boards (LogicAnalyzer firmware: USB id 1209:3020, or "LogicAnalyzer" in its name).
+std::vector<Adapter> listLogicBoards();
+bool isLogicBoard(int vid, int pid, const QString& description);
+
 // USB-serial adapters (and fake ones); with all, also built-in and other serial ports.
 std::vector<Adapter> listAdapters(bool all = false);
 
