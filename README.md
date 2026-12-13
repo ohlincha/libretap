@@ -38,7 +38,7 @@ instrument.
   `tick-…-linux-x86_64.tar.gz`), for those who only need Tick.
 - **Logic analyser**: an 8-channel Raspberry Pi Pico board running the open-source LogicAnalyzer firmware
   (100 MHz, 393 216 samples, inputs buffered by a 74LVC245) shows up under Connections; *Logic view* shows its
-  inputs like a digital scope: **Run** repeats captures several times a second, **Single** takes one; trigger Auto
+  inputs like a digital scope: **Run** repeats captures about every 2 s, **Single** takes one; trigger Auto
   (an edge, else at once after 2.5 s; the board reports a capture about every 2 s), Normal or Immediate; windows from 10 µs to 100 ms; wheel to zoom, drag to
   move, a readout of the pulse under the mouse (width, period, frequency). Each channel gets a name ("pin 2")
   and a line: steady high/low, or pulses with the shortest and commonest widths. *Save capture* puts it into the
