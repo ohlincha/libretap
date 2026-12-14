@@ -65,7 +65,7 @@ stream runs as they come; Ctrl-C stops. One file per step.</li>
 <li><code>python3 linksniff.py decode step1.lsn</code>: <code>step1-decoded/dialogue.txt</code> (every message with its time) and
 one CSV per stream run (index, time, value).</li>
 </ol>
-<p class="note">Records: time in µs, wire, data byte or acknowledgement. Bytes up to 10 µs apart on one wire are read as a
+<p class="note">Records: time in µs, wire, data byte or acknowledgement. Bytes up to 4 µs apart on one wire are read as a
 16-bit little-endian value (a stream); others as text or control bytes. The raw <code>.lsn</code> keeps everything.
 "records lost here" in the output means USB fell behind (not seen at 480 kB/s).</p>
 </section>
