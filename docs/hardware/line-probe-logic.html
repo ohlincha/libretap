@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Line probe: logic capture</title>
+<style>
+@page { size: A4; margin: 16mm 16mm 18mm 16mm; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif; font-size: 10.5pt; line-height: 1.42;
+       color: #1d1d1d; margin: 0; }
+h1 { font-size: 21pt; margin: 0 0 2mm 0; letter-spacing: -0.2px; }
+h1 + .sub { font-size: 11pt; color: #555; margin: 0 0 6mm 0; }
+h2 { font-size: 14.5pt; margin: 0 0 3mm 0; padding-bottom: 1.5mm; border-bottom: 1.5px solid #2f6f6a; color: #24524e; }
+h3 { font-size: 11.5pt; margin: 5mm 0 2mm 0; }
+section { break-before: page; }
+section.first { break-before: auto; }
+p { margin: 0 0 2.5mm 0; }
+ol, ul { margin: 0 0 3mm 0; padding-left: 6mm; }
+li { margin: 0 0 1.6mm 0; }
+ol.steps > li { padding-left: 1mm; }
+table { border-collapse: collapse; width: 100%; margin: 1mm 0 4mm 0; font-size: 10pt; }
+th, td { border: 1px solid #c9c9c9; padding: 1.6mm 2.2mm; text-align: left; vertical-align: top; }
+th { background: #eef3f2; }
+code, .mono { font-family: "DejaVu Sans Mono", "Noto Sans Mono", monospace; font-size: 9.3pt; }
+pre { font-family: "DejaVu Sans Mono", monospace; font-size: 9.3pt; background: #f4f4f4; border: 1px solid #ddd;
+      padding: 2mm 3mm; margin: 1mm 0 3mm 0; white-space: pre-wrap; }
+figure { margin: 2mm 0 4mm 0; break-inside: avoid; text-align: center; }
+figure svg { width: 100%; height: auto; }
+figure.half svg { width: 62%; }
+figcaption { font-size: 9pt; color: #444; margin-top: 1mm; }
+.check { border-left: 4px solid #2f6f6a; background: #eef6f4; padding: 2mm 3mm; margin: 2mm 0 4mm 0;
+         break-inside: avoid; }
+.check b:first-child { color: #24524e; }
+.warn { border-left: 4px solid #c46a00; background: #fdf3e6; padding: 2mm 3mm; margin: 2mm 0 4mm 0; break-inside: avoid; }
+.note { color: #555; font-size: 9.5pt; }
+.two { display: flex; gap: 6mm; }
+.two > div { flex: 1; }
+.keep { break-inside: avoid; }
+.footer { color: #777; font-size: 8.5pt; margin-top: 6mm; }
+figure.ov svg { width: 64%; } figure.board svg { width: auto; height: 238mm; max-width: 100%; } td { padding: 1.1mm 2mm; }</style></head>
+<body>
+<section class="first">
+<h1>Line probe: logic capture</h1>
+<p class="sub">The signal against time: 8 channels, about 390 000 samples per capture: 3.9 ms at 100 million samples per
+second, 11.7 ms at 33 million. For edges, pulse widths, ringing and an unknown line's shape. For long recordings of a
+two-wire link use the <b>link recording</b> guide instead.</p>
+<p class="note">The four line-probe guides: <b>build</b> (this board), <b>voltages</b> (which pin does what, and is it
+safe), <b>logic capture</b> (signal against time, a few milliseconds at up to 100 million samples per second) and
+<b>link recording</b> (a two-wire link decoded into bytes, for as long as you like).</p>
+<h2>A · Software</h2>
+<ol class="steps">
+<li>The open-source LogicAnalyzer firmware for the Pico 2 (github.com/gusmanb/logicanalyzer, release 6, "PICO_2"): BOOTSEL,
+copy the <code>.uf2</code> onto the <b>RP2350</b> drive.</li>
+<li>Either its own desktop program, or <code>tools/probe/lacapture.py</code> (command line; pyserial), which saves
+<code>NAME.bin</code> (one byte per sample, bit n = CH n+1) and a summary <code>NAME.txt</code>.</li>
+</ol>
+<h2>B · Test at home</h2>
+<ol class="steps">
+<li>Move CH1's grey wire from the GND rail to the <b>3V3</b> rail (j33). <code>python3 lacapture.py t1 --now --freq 1000000</code>:
+CH1 steady HIGH, the rest low. Back on GND; repeat for CH2 (j32) … CH8 (j26).</li>
+</ol>
+<h2>C · Capture</h2>
+<table><tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>lacapture.py NAME --trigger 1</code></td><td>waits for a rising edge on CH1 (start it, then make the instrument act)</td></tr>
+<tr><td><code>lacapture.py NAME --now</code></td><td>at once (needs the GP0–GP1 bridge)</td></tr>
+<tr><td><code>--freq 33000000</code></td><td>3 times the window; enough for a 10 Mbit/s link (see D)</td></tr>
+<tr><td><code>--wait 120</code></td><td>give up after 120 s without a trigger</td></tr></table>
+<p class="note">A capture runs until its buffer is full and the analyser re-arms in 1–2 s, so anything quick after a trigger
+may fall into a gap. Arm first, then act.</p>
+<h2>D · Decode a two-wire link</h2>
+<p><code>python3 linkdecode.py NAME.bin</code> (in <code>tools/probe/</code>) decodes a link of the transputer kind on CH1 and
+CH2: a data byte is <code>1 1 d0…d7 0</code>, an acknowledgement <code>1 0</code>, 100 ns per bit at 10 Mbit/s. It drops
+ringing spikes of up to 30 ns (by time, not by a sample count) and reads each bit in its middle.</p>
+<ul>
+<li><b>100 MHz:</b> 10 samples per bit, safe.</li>
+<li><b>33 MHz:</b> tested by thinning 100 MHz captures: every byte the same; an acknowledgement merged with a spike can look
+like a byte <code>00</code> just after a byte on the other wire, and the decoder drops those.</li>
+<li><b>25 MHz:</b> too slow for short (70–80 ns) high bits.</li>
+</ul>
+</section>
+</body></html>
