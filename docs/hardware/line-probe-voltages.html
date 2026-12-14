@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Line probe: voltages</title>
+<style>
+@page { size: A4; margin: 16mm 16mm 18mm 16mm; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Noto Sans", "DejaVu Sans", Arial, sans-serif; font-size: 10.5pt; line-height: 1.42;
+       color: #1d1d1d; margin: 0; }
+h1 { font-size: 21pt; margin: 0 0 2mm 0; letter-spacing: -0.2px; }
+h1 + .sub { font-size: 11pt; color: #555; margin: 0 0 6mm 0; }
+h2 { font-size: 14.5pt; margin: 0 0 3mm 0; padding-bottom: 1.5mm; border-bottom: 1.5px solid #2f6f6a; color: #24524e; }
+h3 { font-size: 11.5pt; margin: 5mm 0 2mm 0; }
+section { break-before: page; }
+section.first { break-before: auto; }
+p { margin: 0 0 2.5mm 0; }
+ol, ul { margin: 0 0 3mm 0; padding-left: 6mm; }
+li { margin: 0 0 1.6mm 0; }
+ol.steps > li { padding-left: 1mm; }
+table { border-collapse: collapse; width: 100%; margin: 1mm 0 4mm 0; font-size: 10pt; }
+th, td { border: 1px solid #c9c9c9; padding: 1.6mm 2.2mm; text-align: left; vertical-align: top; }
+th { background: #eef3f2; }
+code, .mono { font-family: "DejaVu Sans Mono", "Noto Sans Mono", monospace; font-size: 9.3pt; }
+pre { font-family: "DejaVu Sans Mono", monospace; font-size: 9.3pt; background: #f4f4f4; border: 1px solid #ddd;
+      padding: 2mm 3mm; margin: 1mm 0 3mm 0; white-space: pre-wrap; }
+figure { margin: 2mm 0 4mm 0; break-inside: avoid; text-align: center; }
+figure svg { width: 100%; height: auto; }
+figure.half svg { width: 62%; }
+figcaption { font-size: 9pt; color: #444; margin-top: 1mm; }
+.check { border-left: 4px solid #2f6f6a; background: #eef6f4; padding: 2mm 3mm; margin: 2mm 0 4mm 0;
+         break-inside: avoid; }
+.check b:first-child { color: #24524e; }
+.warn { border-left: 4px solid #c46a00; background: #fdf3e6; padding: 2mm 3mm; margin: 2mm 0 4mm 0; break-inside: avoid; }
+.note { color: #555; font-size: 9.5pt; }
+.two { display: flex; gap: 6mm; }
+.two > div { flex: 1; }
+.keep { break-inside: avoid; }
+.footer { color: #777; font-size: 8.5pt; margin-top: 6mm; }
+figure.ov svg { width: 64%; } figure.board svg { width: auto; height: 238mm; max-width: 100%; } td { padding: 1.1mm 2mm; }</style></head>
+<body>
+<section class="first">
+<h1>Line probe: voltages</h1>
+<p class="sub">Which DB-9 pin does what, and is it safe for the capture chip? The board reads all nine pins about 10 times a
+second for 90 s and gives each a verdict and a wiring suggestion. No multimeter needed.</p>
+<p class="note">The four line-probe guides: <b>build</b> (this board), <b>voltages</b> (which pin does what, and is it
+safe), <b>logic capture</b> (signal against time, a few milliseconds at up to 100 million samples per second) and
+<b>link recording</b> (a two-wire link decoded into bytes, for as long as you like).</p>
+<h2>A · Software (once)</h2>
+<ol class="steps">
+<li><b>mpremote</b> on the laptop: <code>pipx install mpremote</code>. Linux: <code>sudo usermod -aG dialout $USER</code>, log out and in.</li>
+<li><b>MicroPython</b> for the Pico 2 (micropython.org, "RPI_PICO2"): hold <b>BOOTSEL</b>, plug in, let go, copy the
+<code>.uf2</code> onto the <b>RP2350</b> drive.</li>
+<li><code>tools/probe/linevolts.py</code> from this repository.</li>
+</ol>
+<h2>B · Test at home</h2>
+<ol class="steps">
+<li><code>mpremote run linevolts.py</code>: a table of the nine pins, refreshed every second for 90 s.</li>
+<li>Tap not plugged in: every pin reads about <b>1.6 V</b> (an open lead reads the bias) and says NOT DRIVEN.</li>
+<li>During a run, a loose wire from <b>i50</b> to the right GND rail, then the 3V3 rail, then <b>g1</b> (VBUS, 5 V): pin 1 reads
+0.0, 3.3, 5.0 V. Repeat with i51 … i58.</li>
+</ol>
+<div class="check"><b>Pass:</b> 0.0 / 3.3 / 5.0 V within ±0.2 V, bias 1.6–1.7 V in the table header.</div>
+<h2>C · At the instrument</h2>
+<ol class="steps">
+<li>Everything off. Tap between card and cable (male into the card). <b>Flange lead</b> into the right GND rail (the only ground
+now). Leads in j50–j58; capture inputs on GND; every h hole of rows 50–58 empty.</li>
+<li>Laptop <b>on battery</b>. Pico (MicroPython) plugged in. Instrument on, then the computer, then its software.</li>
+<li><code>mpremote run linevolts.py</code>, and make the software talk to the instrument while it runs.</li>
+<li>It prints <b>RESULT</b> (one verdict per pin) and <b>WIRING</b>. Photograph the screen.</li>
+</ol>
+<table><tr><th>Verdict</th><th>Means</th><th>Do</th></tr>
+<tr><td>SAFE, data</td><td>switches between levels within 0–5.3 V</td><td>capture it (wire from WIRING)</td></tr>
+<tr><td>SAFE, steady</td><td>a fixed level within 0–5.3 V</td><td>capture it if a channel is free</td></tr>
+<tr><td>GROUND</td><td>never leaves ±0.25 V</td><td>one of them becomes the ground wire (Part D)</td></tr>
+<tr><td>NOT DRIVEN</td><td>reads like an open lead</td><td>nothing</td></tr>
+<tr><td>NOT SAFE</td><td>above 5.3 V or below −0.3 V</td><td><b>nothing</b> in its h hole</td></tr></table>
+<h2>D · Change to a ground pin, then wire up</h2>
+<ol class="steps">
+<li>Everything off again. <b>One</b> GROUND pin: a wire from its h hole to the <b>right inner GND rail</b>; flange lead out.</li>
+<li><b>Beep</b> that row to row 3: beeps. To the outer 3V3 rail: silence. Do not go on otherwise.</li>
+<li>Do what WIRING says, e.g. <code>CH1 = pin 2: wire h51 -> j33</code>: first take j33's grey wire off, then the new wire.</li>
+</ol>
+</section>
+</body></html>
