@@ -74,6 +74,11 @@ Printable build guides (PDF, A4) for scientists who have never soldered, with dr
 - [USB sniffer: build guide](docs/hardware/usb-sniffer-build.pdf): a Raspberry Pi Pico spliced into a USB extension.
 - [Pico firmware: flashing](docs/hardware/pico-firmware-flashing.pdf): USB Sniffer Stream on Windows, macOS and Linux.
 - [Ethernet capture: switch setup](docs/hardware/switch-setup.pdf): port mirroring on a TP-Link TL-SG105E.
+- Line probe, one breadboard (Pico 2 H, 74LVC245, 74HC4051) on a passive DB-9 tap, with a guide per kind of analysis:
+  [build](docs/hardware/line-probe-build.pdf), [voltages](docs/hardware/line-probe-voltages.pdf) (which pin does what,
+  safe or not), [logic capture](docs/hardware/line-probe-logic.pdf) (signal against time, up to 100 MHz) and
+  [link recording](docs/hardware/line-probe-recording.pdf) (a two-wire link decoded on the Pico, no time limit).
+  Scripts in `tools/probe/`.
 
 Sources: `docs/hardware/src/` (drawings and text in Python, written to HTML), built with
 `docs/hardware/build-pdfs.sh` (Chrome or Chromium). Untested on real instruments.
