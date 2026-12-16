@@ -491,7 +491,8 @@ static void choose_running(DWORD pid, const char *exe)
     sb_str(&b, "\n");
     sb_str(&b, exe);
     if (!g_win9x) sb_str(&b, "\n\nYes: restart.\nNo: record without restarting.");
-    r = MessageBoxA(g_hwnd, b.p, "Tick", (g_win9x ? MB_OKCANCEL : MB_YESNOCANCEL) | MB_ICONQUESTION);
+    /* No (listen without restarting) is the default: Enter never closes a running vendor program */
+    r = MessageBoxA(g_hwnd, b.p, "Tick", (g_win9x ? MB_OKCANCEL | MB_DEFBUTTON2 : MB_YESNOCANCEL | MB_DEFBUTTON2) | MB_ICONQUESTION);
     sb_free(&b);
     if (r == IDNO) {
         char err[300];
