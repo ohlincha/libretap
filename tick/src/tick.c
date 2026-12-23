@@ -54,16 +54,18 @@ static char ini_path[MAX_PATH];
 #define SC(v) ((v) * S100 / 100)
 #ifdef TICK_SCREEN_ONLY
 #define MIN_W 400
+#define STAT3_H 60               /* 4 lines */
 #define KINDS_H 0
 #define PORTS_H 0
 #else
 #define MIN_W 540
+#define STAT3_H 46               /* 3 lines */
 #define KINDS_H 24
 #define PORTS_H 154             /* the live view: two lines of text, a header, six connections; never scrolled */
 #endif
 static int g_w = MIN_W;                 /* client width in unscaled pixels; the window widens, never narrows below this */
-#define PORTS_Y (290 + KINDS_H) /* below the status lines */
-#define CLIENT_H (324 + KINDS_H + PORTS_H)
+#define PORTS_Y (230 + STAT3_H + KINDS_H) /* below the status lines */
+#define CLIENT_H (264 + STAT3_H + KINDS_H + PORTS_H)
 
 static void update_status_later(void);
 
@@ -442,8 +444,8 @@ static void layout(void)
     MV(h_note, 10, 165 + k, w - 20, 22);
     MV(h_stat1, 10, 194 + k, w - 20, 16);
     MV(h_stat2, 10, 211 + k, w - 20, 16);
-    MV(h_stat3, 10, 228 + k, w - 20, 60);
-    MV(h_settings, w - 110, 290 + k + PORTS_H, 100, 26);
+    MV(h_stat3, 10, 228 + k, w - 20, STAT3_H);
+    MV(h_settings, w - 110, 230 + STAT3_H + k + PORTS_H, 100, 26);
 #undef MV
     InvalidateRect(g_hwnd, 0, TRUE);
 }
@@ -491,13 +493,14 @@ static void create_controls(void)
     h_note = mk("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 10, 165 + k, 380, 22, IDC_NOTE, f_text);
     h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194 + k, 380, 16, IDC_STAT1, f_text);
     h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
-    h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);   /* 4 lines */
-    h_settings = mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 290 + k + PORTS_H, 100, 26, IDC_ADV, f_text);
+    h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);
+    h_settings = mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 230 + STAT3_H + k + PORTS_H, 100, 26, IDC_ADV, f_text);
 #ifndef TICK_SCREEN_ONLY
-    h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 290 + k + PORTS_H, 120, 26, IDC_FINDOUT, f_text);
+    h_findout = mk("BUTTON", "Find out...", BS_PUSHBUTTON | WS_TABSTOP, 10, 230 + STAT3_H + k + PORTS_H, 120, 26, IDC_FINDOUT, f_text);
 #endif
     SendMessageA(h_note, EM_LIMITTEXT, 250, 0);
     note_proc = (WNDPROC)SetWindowLongA(h_note, GWL_WNDPROC, (LONG)(UINT_PTR)note_wndproc);
+    layout();
 }
 
 #ifndef TICK_SCREEN_ONLY

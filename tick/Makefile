@@ -84,14 +84,14 @@ check: $(B)/Tick.exe test
 test: | $(B)
 	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(B)/test_shortcuts tests/test_shortcuts.c src/lnk.c src/rt.c src/posix/desktop.c
 	rm -rf $(B)/shortcuts && mkdir -p $(B)/shortcuts && $(B)/test_shortcuts $(B)/shortcuts
-	gcc -O2 -Wall -Wextra -o $(B)/test_core tests/test_core.c src/rt.c src/png.c src/diff.c src/ring.c src/live.c -lpthread
+	gcc -O2 -Wall -Wextra -o $(B)/test_core tests/test_core.c src/rt.c src/png.c src/diff.c src/ring.c src/live.c src/conn.c -lpthread
 	mkdir -p $(B)/testout
 	$(B)/test_core $(B)/testout
 	python3 -I tests/verify_png.py $(B)/testout
 
 # Tick with a slow "USB stick" for tests/wine-test-load.sh (never shipped)
 slow-stick: $(OBJ)
-	$(CC) $(CFLAGS) -DTICK_TEST_SLOW_FLUSH=8000 -c -o $(B)/slow_plat.o src/plat_win.c
+	$(CC) $(CFLAGS) -DTICK_TEST_SLOW_FLUSH=2000 -c -o $(B)/slow_plat.o src/plat_win.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $(B)/Tick-slow.exe $(filter-out $(B)/plat_win.o,$(OBJ)) $(B)/slow_plat.o $(LIBS)
 
 clean:

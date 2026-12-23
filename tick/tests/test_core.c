@@ -9,6 +9,7 @@
 #include "../src/png.h"
 #include "../src/diff.h"
 #include "../src/ring.h"
+#include "../src/conn.h"
 #include "../src/live.h"
 
 static int fails;
@@ -286,12 +287,64 @@ static void test_live(void)
     CHECK(strstr(line, " ...") != NULL && strlen(line) < 80);
 }
 
+/* the live view's counters */
+void copy_str(char *d, const char *s, u32 cap) { u32 i = 0; while (s[i] && i + 1 < cap) { d[i] = s[i]; i++; } d[i] = 0; }
+void cat_str(char *d, const char *s, u32 cap) { u32 n = (u32)strlen(d); copy_str(d + n, s, cap - n); }
+void recev_addr(sbuf *b, const u8 *a) { char t[40]; sprintf(t, "%d.%d.%d.%d:%d", a[4], a[5], a[6], a[7], a[2] << 8 | a[3]); sb_str(b, t); }
+
+static void net_rec(int out, int sock, int first, int port, const char *data, u32 now)
+{
+    u8 p[600];
+    ring_rec r;
+    tick_net *ni = (tick_net *)p;
+    u32 n = (u32)strlen(data);
+    memset(&r, 0, sizeof r);
+    memset(p, 0, sizeof *ni);
+    r.type = out ? REC_NET_SEND : REC_NET_RECV;
+    r.port[0] = 'n'; r.port[1] = (char)('0' + sock);
+    ni->proto = 6;
+    ni->remote[0] = 2; ni->remote[2] = (u8)(port >> 8); ni->remote[3] = (u8)port;
+    ni->remote[4] = (u8)first; ni->remote[7] = 1;
+    memcpy(p + sizeof *ni, data, n);
+    r.dlen = (u32)sizeof *ni + n;
+    conn_record(&r, p, 0, now);
+}
+
+static void test_conn(void)
+{
+    conn c[6];
+    char s[70], peer[64];
+    int peers, i;
+    ring_rec r;
+    conn_reset();
+    if (conn_total(peer, 64, &peers) || peers) { puts("conn: not empty"); exit(1); }
+    net_rec(1, 1, 10, 80, "GET /stat.htm HTTP/1.0\r\nHost: x\r\n", 1000);
+    net_rec(0, 1, 10, 80, "HTTP/1.0 200 OK\r\n", 1010);
+    net_rec(0, 1, 10, 80, "body", 1020);                /* the same answer */
+    net_rec(1, 2, 127, 5000, "wake", 1030);             /* this PC: not in the headline */
+    memset(&r, 0, sizeof r);
+    r.type = REC_WRITE; r.dlen = 1; strcpy(r.port, "COM1");
+    for (i = 0; i < 3; i++) conn_record(&r, (const u8 *)"\x02\x10\xff" + i, "COM1", 1040 + (u32)i);
+    if (conn_total(peer, 64, &peers) != 3 || peers != 2 || strcmp(peer, "10.0.0.1")) { printf("conn: headline %s %d\n", peer, peers); exit(1); }
+    if (conn_rows(c, 6, 1100) != 3 || strcmp(c[0].name, "10.0.0.1:80") || strcmp(c[1].name, "COM1") || !c[2].local) { puts("conn: rows"); exit(1); }
+    conn_text(s, sizeof s, &c[0]);
+    if (strcmp(s, "GET /stat.htm HTTP/1.0") || c[0].n_in != 1 || c[0].b_in != 21) { printf("conn: text %s\n", s); exit(1); }
+    conn_text(s, sizeof s, &c[1]);
+    if (strcmp(s, "02 10 FF") || c[1].n_out != 1) { printf("conn: hex %s\n", s); exit(1); }
+    for (i = 0; i < 100; i++) net_rec(1, 1, 11, 1000 + i, "x", 2000 + (u32)i);     /* more than fit */
+    if (conn_rows(c, 6, 2100) != CONN_MAX) { puts("conn: full"); exit(1); }
+    conn_num(s, sizeof s, 1234567); if (strcmp(s, "1,234,567")) { puts("conn: num"); exit(1); }
+    conn_bytes(s, sizeof s, 5ull << 32); if (strcmp(s, "20480 MB")) { puts("conn: bytes"); exit(1); }
+    puts("conn ok");
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
     test_text();
     test_live();
     test_diff();
+    test_conn();
     test_ring();
     test_zlib(dir);
     test_png(dir);
