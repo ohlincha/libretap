@@ -337,21 +337,42 @@ private slots:
         }
     }
 
-    void pollingFindsThePc() {
+    void pollingIsOnlySuggested() {   // the timing never turns a recording round: an upload with short receipts looks the same
         for (const QString& pc : {QStringLiteral("a"), QStringLiteral("b")}) {
             Rec r;
             QVERIFY(r.make(false, [&](SessionWriter& w, const QString&) { polls(w, pc, 5, 26); }));
             QStringList notes;
             const auto msgs = messages(r.p, r.tl, &notes);
-            QCOMPARE(msgs.front().bytes.size(), 5);
-            QCOMPARE(msgs.front().role, 0);
+            QCOMPARE(msgs.front().role, pc == QLatin1String("a") ? 0 : 1);   // a = PC, as wired
             const QString all = notes.join(QLatin1Char('\n'));
-            if (pc == QLatin1String("a")) QVERIFY2(all.isEmpty(), qPrintable(all));   // as wired: nothing to say
-            else QVERIFY2(all.contains(QStringLiteral("line b is the PC side: after a pause line b speaks first (59 of 59 times)")), qPrintable(all));
-            const QJsonObject l = stats(r.p, r.tl, msgs).value(QStringLiteral("links")).toArray().at(0).toObject();
-            QCOMPARE(l.value(QStringLiteral("bytes_to_instrument")).toInt(), 60 * 5);
-            QCOMPARE(l.value(QStringLiteral("bytes_from_instrument")).toInt(), 60 * 26);
+            QCOMPARE(all.contains(QStringLiteral("relabel REC --swap")), pc == QLatin1String("b"));
         }
+    }
+
+    void receiptsOfAnUploadNeverTurnIt() {   // the PC (a) sends blocks, each after the instrument's short receipt
+        Rec r;
+        QVERIFY(r.make(false, [&](SessionWriter& w, const QString&) {
+            for (int i = 0; i < 40; ++i) {
+                w.event(1000 + i * 0.5, QStringLiteral("data"), data(QStringLiteral("tap"), QStringLiteral("b"), QByteArray::fromHex("06000000")));
+                w.event(1000.005 + i * 0.5, QStringLiteral("data"), data(QStringLiteral("tap"), QStringLiteral("a"), QByteArray(64, char(0x90 + i % 7))));
+            }
+        }));
+        const auto msgs = messages(r.p, r.tl);
+        QCOMPARE(msgs.front().role, 1);
+        const QJsonObject l = stats(r.p, r.tl, msgs).value(QStringLiteral("links")).toArray().at(0).toObject();
+        QCOMPARE(l.value(QStringLiteral("bytes_to_instrument")).toInt(), 40 * 64);
+    }
+
+    void oneBigBlockIsNoEvidence() {   // status reports with a one-byte receipt, and one long block the other way
+        Rec r;
+        QVERIFY(r.make(false, [&](SessionWriter& w, const QString&) {
+            for (int i = 0; i < 40; ++i) {
+                w.event(1000 + i, QStringLiteral("data"), data(QStringLiteral("tap"), QStringLiteral("b"), QByteArray::fromHex("1953000000009201")));
+                w.event(1000.005 + i, QStringLiteral("data"), data(QStringLiteral("tap"), QStringLiteral("a"), QByteArray(1, char(6))));
+            }
+            w.event(1050, QStringLiteral("data"), data(QStringLiteral("tap"), QStringLiteral("a"), QByteArray(1024, char(0x81))));
+        }));
+        QCOMPARE(messages(r.p, r.tl).front().role, 1);
     }
 
     void unclearPollingStaysAsWired() {
@@ -384,6 +405,8 @@ private slots:
         QCOMPARE(pcByNames(QStringLiteral("Instrument"), QStringLiteral("PC")), 1);
         QCOMPARE(pcByNames(QStringLiteral("PC"), QStringLiteral("Meter")), 0);
         QCOMPARE(pcByNames(QStringLiteral("Left"), QStringLiteral("Right")), -1);
+        QCOMPARE(pcByNames(QStringLiteral("To instrument"), QStringLiteral("To PC")), -1);   // where the bytes go: as wired
+        QCOMPARE(pcByNames(QStringLiteral("computer "), QStringLiteral("Pump")), 0);
         const QJsonObject names{{QStringLiteral("a"), QStringLiteral("Instrument")}, {QStringLiteral("b"), QStringLiteral("PC")}};
         QVERIFY(pcIsLineB({{QStringLiteral("kind"), QStringLiteral("serial-tap")}, {QStringLiteral("names"), names}}));
         QVERIFY(!pcIsLineB({{QStringLiteral("kind"), QStringLiteral("serial-tap")}, {QStringLiteral("names"), names}, {QStringLiteral("pc"), QStringLiteral("a")}}));

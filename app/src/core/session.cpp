@@ -142,13 +142,11 @@ QJsonObject Session::source(const QString& id) const {
 }
 
 int pcByNames(const QString& a, const QString& b) {
-    auto who = [](const QString& name) {   // 0 PC, 1 instrument, -1 neither
+    auto pc = [](const QString& name) {   // the whole label ("To PC" says where the bytes go, not whose line it is)
         const QString n = name.trimmed().toLower();
-        if (n == QLatin1String("pc") || n == QLatin1String("computer")) return 0;
-        return n == QLatin1String("instrument") ? 1 : -1;
+        return n == QLatin1String("pc") || n == QLatin1String("computer");
     };
-    const int x = who(a), y = who(b);
-    return x < 0 || y < 0 || x == y ? -1 : x;
+    return pc(a) == pc(b) ? -1 : pc(a) ? 0 : 1;
 }
 
 bool pcIsSaid(const QJsonObject& source) {
