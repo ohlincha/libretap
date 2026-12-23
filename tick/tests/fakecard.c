@@ -74,6 +74,16 @@ static int use(HANDLE h, const char *mode, int i, char *note, int cap)
     }
 }
 
+/* a window like an instrument program's: Tick does not listen to programs without one */
+static DWORD WINAPI window_thread(LPVOID p)
+{
+    MSG m;
+    (void)p;
+    if (!CreateWindowA("STATIC", "Fake card program", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 40, 40, 320, 120, 0, 0, GetModuleHandleA(0), 0)) return 1;
+    while (GetMessageA(&m, 0, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageA(&m); }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *mode = argc > 1 ? argv[1] : "nul";
@@ -84,6 +94,7 @@ int main(int argc, char **argv)
     HANDLE h, h2 = INVALID_HANDLE_VALUE;
     DWORD t0 = GetTickCount();
     char note[200];
+    CloseHandle(CreateThread(0, 0, window_thread, 0, 0, 0));
     h = CreateFileA(path, acc, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) {
         snprintf(note, sizeof note, "%s: cannot open %s (error %lu)", mode, path, (unsigned long)GetLastError());
