@@ -717,6 +717,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 listener_device_hint(0, "");
             }
             if (attach_process(pid, name, err, sizeof err)) {
+                listener_main(hits[pick].kind == FS_DEVICE ? "" : hits[pick].port);
                 attached_pid = pid;
                 copy_str(attached_name, name, sizeof attached_name);
                 copy_str(attached_port, hits[pick].port, sizeof attached_port);

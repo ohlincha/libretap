@@ -94,12 +94,33 @@ static void ensure_net_source(const char *prog, int tls)
     sb_free(&b);
 }
 
+/* a send of which only r->b of r->a bytes went out */
+static void put_unsent(sbuf *b, const ring_rec *r, const tick_net *ni, u64 t, int posix)
+{
+    ev_begin(b, t, "call");
+    net_fields(b, r, ni);
+    sb_str(b, ",\"call\":\""); sb_str(b, ring_call_name(r->c, posix));
+    sb_str(b, "\",\"asked\":"); sb_u32(b, r->a);
+    sb_str(b, ",\"sent\":"); sb_u32(b, r->b);
+    if (ni->pad) { sb_str(b, ",\"send\":"); sb_u32(b, ni->pad); }
+    ev_end(b);
+}
+
 int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog, recev_counts *c)
 {
     const tick_net *ni = (const tick_net *)p;
     const u8 *data = p + sizeof(tick_net);
     u32 n = r->dlen >= sizeof(tick_net) ? r->dlen - (u32)sizeof(tick_net) : 0;
     sbuf b;
+    if (r->type == REC_NET_SENT) {
+        /* only what is not as the data events say: a send refused or cut short */
+        if (r->dlen < sizeof(tick_net) || r->b >= r->a) return 1;
+        ensure_net_source(prog, 0);
+        sb_init(&b, 256);
+        put_unsent(&b, r, ni, t, posix);
+        sb_free(&b);
+        return 1;
+    }
     if (r->type < REC_NET_OPEN || r->type > REC_NET_CLOSE || r->dlen < sizeof(tick_net)) return 0;
     ensure_net_source(prog, is_tls(r));
     sb_init(&b, 256 + n * 2);
@@ -126,6 +147,11 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
         net_fields(&b, r, ni);
     } else {
         int out = r->type == REC_NET_SEND;
+        if (out && r->b < r->a && r->a == n) {              /* refused, or cut short: only what went out */
+            put_unsent(&b, r, ni, t, posix);
+            if (!(n = r->b)) { sb_free(&b); return 1; }
+            sb_reset(&b);
+        }
         ev_begin(&b, t, "data");
         net_fields(&b, r, ni);
         sb_str(&b, out ? ",\"dir\":\"out\",\"hex\":\"" : ",\"dir\":\"in\",\"hex\":\"");
@@ -133,8 +159,10 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
         sb_str(&b, "\",\"call\":\""); sb_str(&b, ring_call_name(r->c, posix));
         sb_str(&b, "\",\"n\":"); sb_u32(&b, n);
         if (out) {
-            if (r->b == 0xffffffffu) sb_str(&b, ",\"pending\":true");
-            else if (r->b != n && r->a == n) { sb_str(&b, ",\"sent\":"); sb_u32(&b, r->b); }
+            if (r->b == 0xffffffffu) {
+                sb_str(&b, ",\"pending\":true");
+                if (ni->pad) { sb_str(&b, ",\"send\":"); sb_u32(&b, ni->pad); }
+            }
         } else { sb_str(&b, ",\"req\":"); sb_u32(&b, r->a); }
         if (c && is_tls(r)) { if (out) c->tls_out += n; else c->tls_in += n; }
         else if (c) { if (out) c->net_out += n; else c->net_in += n; }

@@ -9,8 +9,38 @@ static struct { char port[8]; char name[24]; } dev[64];
 static int ndev;
 static u32 gone_n, gone_local;          /* messages of connections that had to make room */
 
-void conn_clear(void) { ntab = 0; gone_n = gone_local = 0; }
-void conn_reset(void) { conn_clear(); ndev = 0; }
+static char main_name[64];
+static int main_seen, far_seen, real_seen;      /* data on: that one; TCP to another computer or a port; anything but broadcasts */
+static struct { char port[8]; char name[64]; } far_open[16];    /* TCP connections to other computers now open */
+
+void conn_clear(void) { ntab = 0; gone_n = gone_local = 0; main_seen = far_seen = real_seen = 0; }
+void conn_reset(void) { conn_clear(); ndev = 0; main_name[0] = 0; memset(far_open, 0, sizeof far_open); }
+void conn_main(const char *name) { copy_str(main_name, name, sizeof main_name); }
+
+/* the same computer (whatever its port number), or the same serial port */
+static int same_peer(const char *a, const char *b)
+{
+    u32 i = 0;
+    while (a[i] && a[i] == b[i] && a[i] != ':') i++;
+    return (!a[i] || a[i] == ':') && (!b[i] || b[i] == ':');
+}
+
+static void saw(const char *name, int is_far, int is_real)
+{
+    if (main_name[0] && same_peer(main_name, name)) main_seen = 1;
+    far_seen |= is_far;
+    real_seen |= is_real;
+}
+
+int conn_quiet(char *name, u32 cap)
+{
+    int i;
+    name[0] = 0;
+    if (main_name[0]) { copy_str(name, main_name, cap); return !main_seen; }
+    if (far_seen) return 0;
+    for (i = 0; i < 16; i++) if (far_open[i].port[0]) { copy_str(name, far_open[i].name, cap); return 1; }
+    return ntab && !real_seen;
+}
 
 static void put(char *out, u32 cap, const char *s) { cat_str(out, s, cap); }
 
@@ -60,6 +90,14 @@ static void add(conn *c, u32 id, int out, const u8 *p, u32 n, u32 now)
     c->t = now;
 }
 
+/* 255.255.255.255, 10.0.0.255, 224.x to 239.x, ff00:: */
+static int is_broadcast(const u8 *sa)
+{
+    u16 fam = (u16)(sa[0] | sa[1] << 8);
+    if (fam == 2) return sa[7] == 255 || (sa[4] >= 224 && sa[4] < 240);
+    return (fam == 23 || fam == 10) && sa[8] == 0xff;
+}
+
 static int is_loopback(const u8 *sa)
 {
     u16 fam = (u16)(sa[0] | sa[1] << 8);
@@ -103,7 +141,25 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
         u32 id = 0;
         int local, tls = r->port[0] == 't';
         sbuf b;
-        if (r->dlen < sizeof *ni || (r->type != REC_NET_SEND && r->type != REC_NET_RECV)) return;
+        if (r->dlen < sizeof *ni) return;
+        if (r->type == REC_NET_OPEN || r->type == REC_NET_CLOSE) {
+            int at = -1;
+            for (i = 0; i < 16; i++) {
+                if (!memcmp(far_open[i].port, r->port, 8)) { at = i; break; }
+                if (at < 0 && !far_open[i].port[0]) at = i;
+            }
+            if (at < 0) return;
+            far_open[at].port[0] = 0;
+            if (r->type == REC_NET_CLOSE || !r->a || tls || ni->proto != 6 || !(ni->remote[0] || ni->remote[1]) ||
+                is_loopback(ni->remote)) return;
+            sb_init(&b, 64);
+            recev_addr(&b, ni->remote);
+            copy_str(far_open[at].name, b.p ? b.p : "?", sizeof far_open[at].name);
+            sb_free(&b);
+            memcpy(far_open[at].port, r->port, 8);
+            return;
+        }
+        if (r->type != REC_NET_SEND && r->type != REC_NET_RECV) return;
         for (i = 1; i < 8 && r->port[i]; i++) id = id * 10 + (u32)(r->port[i] - '0');
         local = is_loopback(ni->remote);
         if (local && ni->proto == 17) copy_str(nm, "This PC", sizeof nm);  /* a program waking itself: any port */
@@ -114,6 +170,8 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
             put(nm, sizeof nm, b.p ? b.p : "?");
             sb_free(&b);
         } else copy_str(nm, "Network", sizeof nm);
+        if (r->dlen > sizeof *ni)
+            saw(nm, ni->proto == 6 && !local, ni->proto == 6 || (!local && !is_broadcast(ni->remote)));
         if (tls) put(nm, sizeof nm, " (TLS)");
         add(find(nm, local, now), id * 2 + (u32)tls, r->type == REC_NET_SEND, p + sizeof *ni, r->dlen - (u32)sizeof *ni, now);
         return;
@@ -128,6 +186,7 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
             return;
         }
         name = known ? dev[i].name : "USB device";
+        saw(name, 1, 1);
         if (r->type == REC_USB_XFER) { add(find(name, 0, now), r->handle, !(r->b & 0x80), p, r->dlen, now); return; }
         if (r->type == REC_USB_CTRL) {
             int in;
@@ -144,8 +203,10 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
             return;
         }
     }
-    if (name && (r->type == REC_READ || r->type == REC_WRITE))
+    if (name && (r->type == REC_READ || r->type == REC_WRITE)) {
+        saw(name, 1, 1);
         add(find(name, 0, now), r->handle, r->type == REC_WRITE, p, r->dlen, now);
+    }
 }
 
 static int before(const conn *a, const conn *b, u32 now)

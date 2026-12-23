@@ -55,18 +55,22 @@ enum {
     REC_TERMIOS,        /* Linux: a = ok, c = call (1 tcsetattr, 2 ioctl TCSETS*); payload: tick_termios */
     REC_MODEM,          /* Linux: a = op (1 set, 2 bits on, 3 bits off), b = TIOCM_* bits, c = ok */
     REC_NET_OPEN,       /* a = ok, b = error, c = call; payload: tick_net (port "n<N>" a socket, "t<N>" TLS) */
-    REC_NET_SEND,       /* a = bytes asked to send, b = bytes sent (~0 pending), c = call; payload: tick_net + data */
+    REC_NET_SEND,       /* a = bytes asked to send, b = bytes sent (~0 pending), c = call; payload: tick_net + data.
+                         * With an id in tick_net: recorded before the call, a = where in the send these bytes are, and a
+                         * REC_NET_SENT with the same id follows */
     REC_NET_RECV,       /* a = bytes asked for, c = call; payload: tick_net + data */
     REC_NET_CLOSE,      /* c = call; payload: tick_net */
     REC_USB_CTRL,       /* a = ok, b = bytes transferred, c = call; payload: 8-byte SETUP packet + data */
-    REC_USB_XFER        /* a = ok, b = endpoint (bit 7 = in), c = call; payload: data */
+    REC_USB_XFER,       /* a = ok, b = endpoint (bit 7 = in), c = call; payload: data */
+    REC_NET_SENT        /* what became of a send recorded before its call: a = bytes asked, b = bytes sent (~0 on its
+                         * way), c = call; payload: tick_net with the send's id */
 };
 
 /* a socket as the hooks see it: sockaddr_in / sockaddr_in6 bytes (the same
  * layout on Windows and Linux), zero when unknown */
 typedef struct {
     u16 proto;          /* 6 TCP, 17 UDP */
-    u16 pad;
+    u16 pad;            /* a send's id, else 0 */
     u8 local[28];
     u8 remote[28];
 } tick_net;
@@ -120,6 +124,9 @@ int ring_put(ring_hdr *h, ring_rec *rec, const void *p1, u32 n1, const void *p2,
  * longer than the caller tolerates can be skipped with ring_skip. */
 u32 ring_get(ring_hdr *h, void *buf, u32 cap);
 void ring_skip(ring_hdr *h);
+/* reader: is the record at the tail a send with an id?  0 no; 1 yes, and *sent is what became of it (~0 on its way);
+ * 2 yes, but that is not in the ring yet; 3 yes, and it will not come (looked far enough) */
+int ring_sent(ring_hdr *h, u32 *sent);
 void ring_init(ring_hdr *h, u32 size);
 /* the same, for a ring an older hook writes: version 1 keeps its 64-byte header (dev_* fields absent) */
 void ring_init_version(ring_hdr *h, u32 size, u32 version);

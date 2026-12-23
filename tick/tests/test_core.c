@@ -310,6 +310,65 @@ static void net_rec(int out, int sock, int first, int port, const char *data, u3
     conn_record(&r, p, 0, now);
 }
 
+/* a send recorded before its call, and the record that tells its outcome */
+static void test_sent(void)
+{
+    static u8 buf[70000];
+    ring_hdr *h = calloc(1, sizeof(ring_hdr) + (1 << 16));
+    struct { tick_net n; u8 d[100]; } p;
+    ring_rec r;
+    u32 s = 7;
+    ring_init(h, 1 << 16);
+    memset(&p, 0, sizeof p);
+    memset(&r, 0, sizeof r);
+    if (ring_sent(h, &s) != 0) { puts("sent: empty"); exit(1); }
+    r.type = REC_NET_SEND; r.handle = 44; r.b = 0xffffffffu; p.n.pad = 9;
+    ring_put(h, &r, &p, sizeof p, 0, 0);
+    r.a = 100;
+    ring_put(h, &r, &p, sizeof p, 0, 0);
+    if (ring_sent(h, &s) != 2) { puts("sent: not told yet"); exit(1); }
+    r.type = REC_NET_SENT; r.a = 200; r.b = 1; r.handle = 45;       /* another socket's */
+    ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
+    if (ring_sent(h, &s) != 2) { puts("sent: other socket"); exit(1); }
+    r.b = 150; r.handle = 44;
+    ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
+    if (ring_sent(h, &s) != 1 || s != 150) { puts("sent: outcome"); exit(1); }
+    ring_get(h, buf, sizeof buf);
+    s = 0;
+    if (ring_sent(h, &s) != 1 || s != 150) { puts("sent: second piece"); exit(1); }
+    ring_get(h, buf, sizeof buf);
+    if (ring_sent(h, &s) != 0) { puts("sent: not a send"); exit(1); }
+    free(h);
+    puts("sent ok");
+}
+
+/* the program's own connection is silent although other traffic is counted */
+static void test_quiet(void)
+{
+    char q[64];
+    u8 p[sizeof(tick_net)];
+    tick_net *ni = (tick_net *)p;
+    ring_rec r;
+    conn_reset();
+    if (conn_quiet(q, 64)) { puts("quiet: nothing at all"); exit(1); }
+    net_rec(1, 1, 255, 138, "x", 1000);
+    if (conn_quiet(q, 64)) { puts("quiet: TCP data"); exit(1); }
+    conn_main("10.0.0.1:808");
+    if (!conn_quiet(q, 64) || strcmp(q, "10.0.0.1:808")) { puts("quiet: main"); exit(1); }
+    net_rec(1, 1, 10, 80, "x", 1000);
+    if (conn_quiet(q, 64)) { puts("quiet: main seen"); exit(1); }
+    conn_reset();
+    memset(&r, 0, sizeof r); memset(p, 0, sizeof p);
+    r.type = REC_NET_OPEN; r.a = 1; strcpy(r.port, "n1"); r.dlen = sizeof p;
+    ni->proto = 6; ni->remote[0] = 2; ni->remote[3] = 80; ni->remote[4] = 10; ni->remote[7] = 1;
+    conn_record(&r, p, 0, 1000);
+    if (!conn_quiet(q, 64) || strcmp(q, "10.0.0.1:80")) { puts("quiet: open"); exit(1); }
+    r.type = REC_NET_CLOSE;
+    conn_record(&r, p, 0, 1000);
+    if (conn_quiet(q, 64)) { puts("quiet: closed"); exit(1); }
+    puts("quiet ok");
+}
+
 static void test_conn(void)
 {
     conn c[6];
@@ -345,6 +404,8 @@ int main(int argc, char **argv)
     test_live();
     test_diff();
     test_conn();
+    test_sent();
+    test_quiet();
     test_ring();
     test_zlib(dir);
     test_png(dir);

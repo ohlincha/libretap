@@ -239,8 +239,11 @@ Tick session details (Tick 0.2; `recorder` is `"Tick 0.2.0"`, or `"TickEyes 0.4.
   like `n3`, one per socket), `proto` (`tcp`/`udp`), `local` and `remote` (`"192.168.0.20:5000"`,
   `"[fe80:0:0:0:0:0:0:1]:5000"`): `open` (`call` `connect` or `accept`, `ok`, `error` = system error number),
   `data` (`dir` `out`/`in`, `hex`, `n`, `call` = `send`, `recv`, `sendto`, `recvfrom`, `WSASend`, `WSARecv`,
-  `WSASendTo`, `WSARecvFrom`, `sendmsg`, `recvmsg`, `read`, `write`; `req` for receives; `sent` if fewer bytes went
-  out, `pending: true` for overlapped sends still in progress; for UDP `remote` is the datagram's peer), `close`.
+  `WSASendTo`, `WSARecvFrom`, `sendmsg`, `recvmsg`, `read`, `write`; `req` for receives; a send's `hex`
+  and `n` are the bytes that really went out; `pending: true` for sends still in progress, with `send`, a number; for UDP `remote` is the datagram's peer), `close`.
+  From Tick 0.9.8 a send that was refused or cut short is noted by a `call` event (`call` as above, `asked`, `sent` in
+  bytes); if it has the `send` number of earlier `pending` data of that `conn`, only the first `sent` bytes of that
+  data went out. Older Ticks: such a send's bytes are all in `hex`, with `sent` (not for overlapped sends).
   Example: `{"t":…,"kind":"data","src":"net","conn":"n1","proto":"tcp","local":"127.0.0.1:2920","remote":
   "127.0.0.1:5800","dir":"out","hex":"2a49444e3f0d","call":"send","n":6}`.
 - TLS, decrypted (Tick 0.9, part of Network): when the program encrypts through OpenSSL (an OpenSSL DLL such as

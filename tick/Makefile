@@ -99,7 +99,7 @@ clean:
 
 # test helpers for Wine runs (use the normal mingw C runtime; not shipped)
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
-            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/fakesocket.exe $(B)/fakesocket64.exe $(B)/mklink.exe $(B)/lnkdump.exe \
+            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/fakesocket.exe $(B)/fakesocket64.exe $(B)/nput.exe $(B)/mklink.exe $(B)/lnkdump.exe \
             $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe \
             $(B)/fakecard.exe $(B)/fakecard64.exe $(B)/tlsclient.exe $(B)/tlsclient-dyn.exe
 $(B)/libssleay32.a: tests/ssleay32.def | $(B)
@@ -121,9 +121,11 @@ $(B)/findtest.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
 $(B)/findtest64.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
 	$(CC64) -O2 -o $@ tests/findtest.c src/findscan.c
 $(B)/fakesocket.exe: tests/fakesocket.c | $(B)
-	$(CC) -O2 -mconsole -o $@ $< -lws2_32
+	$(CC) -O2 -march=i486 -mconsole $(OSVER) -o $@ $< -lws2_32
 $(B)/fakesocket64.exe: tests/fakesocket.c | $(B)
 	$(CC64) -O2 -mconsole -o $@ $< -lws2_32
+$(B)/nput.exe: tests/realwin/nput.c | $(B)
+	$(CC) -O2 -march=i486 -mconsole $(OSVER) -o $@ $< -lws2_32
 $(B)/fakewinvendor.exe: tests/fakewinvendor.c | $(B)
 	$(CC) -O2 -mwindows -o $@ $<
 $(B)/fakewinvendor64.exe: tests/fakewinvendor.c | $(B)

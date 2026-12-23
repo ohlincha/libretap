@@ -4,3 +4,4 @@
 *.pcapng -text
 app/tests/data/** -text
 app/examples/** -text
+tick/tests/realwin/xp.bat -text

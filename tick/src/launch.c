@@ -252,6 +252,23 @@ static int port_of_record(const ring_rec *r, const u8 *p)
     }
 }
 
+/* what the finder found the program talking to: "10.10.0.1:808", "COM1" */
+void listener_main(const char *name)
+{
+    lock();
+    conn_main(name);
+    unlock();
+}
+
+int listener_quiet(char *name, u32 cap)
+{
+    int q;
+    lock();
+    q = conn_quiet(name, cap);
+    unlock();
+    return q;
+}
+
 int listener_conns(conn *out, int max, u32 *total, char *peer, u32 cap, int *peers)
 {
     int n;
@@ -342,6 +359,16 @@ static void put_onoff(sbuf *b, const char *key, int on)
     sb_str(b, ",\"");
     sb_str(b, key);
     sb_str(b, on ? "\":\"on\"" : "\":\"off\"");
+}
+
+/* how many of these bytes really went out; outcome: of the whole send (r->a: where in it they are) */
+static void book_send(ring_rec *r, u32 outcome)
+{
+    u32 n = r->dlen - (u32)sizeof(tick_net), left = outcome > r->a ? outcome - r->a : 0;
+    if (outcome == 0xffffffffu) return;                     /* still on its way: "pending" */
+    if (n > left) n = left;
+    r->dlen = (u32)sizeof(tick_net) + n;
+    r->a = r->b = n;
 }
 
 static void record_to_event(const ring_rec *r, const u8 *p)
@@ -537,13 +564,26 @@ static void record_to_event(const ring_rec *r, const u8 *p)
  * 1 if there may be more */
 static int drain(u32 most)
 {
+    static u32 held_at, held_since;
+    static int held;
     u32 n, sum = 0;
     if (!ring) return 0;
-    while (sum < most && (n = ring_get(ring, recbuf, RING_MAXREC + 256)) != 0) {
-        const ring_rec *r = (const ring_rec *)recbuf;
+    while (sum < most) {
+        ring_rec *r = (ring_rec *)recbuf;
+        u32 outcome = 0xffffffffu;
+        int k = ring_sent(ring, &outcome);
+        /* a send recorded before its call: the call says in a moment how much went out (not when the ring fills up) */
+        if (k == 2 && most != 0xffffffffu && ring->reserve - ring->tail < ring->size / 4) {
+            if (!held || held_at != ring->tail) { held = 1; held_at = ring->tail; held_since = GetTickCount(); }
+            if (GetTickCount() - held_since < 60) return 0;
+        }
+        held = 0;
+        if ((n = ring_get(ring, recbuf, RING_MAXREC + 256)) == 0) break;
         sum += n;
-        if (n >= sizeof(ring_rec) && session_active() && r->dlen <= n - sizeof(ring_rec))
-            record_to_event(r, recbuf + sizeof(ring_rec));
+        if (n >= sizeof(ring_rec) && session_active() && r->dlen <= n - sizeof(ring_rec)) {
+            if (k == 1 && r->type == REC_NET_SEND && r->dlen >= sizeof(tick_net)) book_send(r, outcome);
+            if (r->type != REC_NET_SEND || r->dlen != sizeof(tick_net)) record_to_event(r, recbuf + sizeof(ring_rec));
+        }
     }
     recev_lost(ring->drops, &last_drops, 0);
     return sum >= most;

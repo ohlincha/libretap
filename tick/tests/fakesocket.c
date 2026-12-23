@@ -1,8 +1,8 @@
 /* A network program the way .NET does it: Winsock's functions fetched at run time past every import slot
  * (LdrGetProcedureAddress), ConnectEx through WSAIoctl, overlapped WSASend/WSARecv, several requests on their way,
  * finished on other threads by a completion port; every buffer is overwritten and freed as soon as it is finished.
- *   fakesocket.exe PORT [raw]     raw: receives by NtDeviceIoControlFile (IOCTL_AFD_RECV) itself
- * Talks to tests/fake_bulk_server.py on 127.0.0.1 until that closes. */
+ *   fakesocket.exe PORT [raw|std] [ADDRESS]     raw: receives by NtDeviceIoControlFile (IOCTL_AFD_RECV) itself
+ * Talks to tests/fake_bulk_server.py  (127.0.0.1 or ADDRESS) until that closes. */
 #include <winsock2.h>
 #include <mswsock.h>
 #include <stdio.h>
@@ -93,13 +93,15 @@ int main(int argc, char **argv)
     bind(s, (struct sockaddr *)&a, sizeof a);
     port = CreateIoCompletionPort((HANDLE)s, 0, 1, 0);
     WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &g, sizeof g, &cx, sizeof cx, &n, 0, 0);
-    a.sin_port = htons((u_short)atoi(argv[1])); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((u_short)atoi(argv[1])); a.sin_addr.s_addr = inet_addr(argc > 3 ? argv[3] : "127.0.0.1");
     o = new_op(1, 1, 0);
     if (!cx || (!cx(s, (struct sockaddr *)&a, sizeof a, 0, 0, 0, &o->ov) && WSAGetLastError() != WSA_IO_PENDING)) return 2;
     for (i = 0; i < 3; i++) th[i] = CreateThread(0, 0, worker, 0, 0, 0);
     Sleep(500);
     for (i = 0; i < 400 && !done; i++) { send_one(); if (i % 5 == 0) send_one(); Sleep(10); }
     Sleep(1000);
+    shutdown(s, SD_SEND);           /* a send the system refuses: nothing goes out, nothing may be recorded as sent */
+    send_one();
     pClose(s); done = 1;
     WaitForMultipleObjects(3, th, TRUE, 3000);
     printf("sent %ld requests\n", seq);

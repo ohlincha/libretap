@@ -537,7 +537,7 @@ static void view_fill(live_view *v)
 {
     conn c[ROWS];
     tick_port p[8];
-    char peer[64], num[16];
+    char peer[64], num[16], quiet[64];
     const char *prog = listener_program();
     u32 total, lost = session_lost();
     int peers, i, n, np, all, run = listener_running(), rec = session_active(), before = 0;
@@ -562,7 +562,13 @@ static void view_fill(live_view *v)
                 cat_str(v->head, num, sizeof v->head);
                 cat_str(v->head, " more)", sizeof v->head);
             }
-            if (run && rec && before) copy_str(v->hint, "Restart the instrument program to record its start-up.", sizeof v->hint);
+            if (run && rec && now - rec_start_tick >= 120000 && listener_quiet(quiet, sizeof quiet)) {
+                v->red = 1;             /* what was counted is something else (broadcasts, other computers) */
+                copy_str(v->hint, "NOT RECORDED: ", sizeof v->hint);
+                cat_str(v->hint, quiet[0] ? "no data seen on " : "only broadcasts seen, not the instrument", sizeof v->hint);
+                cat_str(v->hint, quiet, sizeof v->hint);
+                cat_str(v->hint, ". Record the cable or network instead (see README).", sizeof v->hint);
+            } else if (run && rec && before) copy_str(v->hint, "Restart the instrument program to record its start-up.", sizeof v->hint);
         } else if (run && rec) {
             copy_str(v->head, "Nothing seen yet from ", sizeof v->head);
             cat_str(v->head, prog, sizeof v->head);

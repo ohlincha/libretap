@@ -25,6 +25,12 @@ void conn_reset(void);
 void conn_clear(void);         /* a new recording: counters from 0, the open devices keep their names */
 /* counts a data record; name: the serial port's name, 0 for others */
 void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now);
+/* what the finder found the program talking to ("10.10.0.1:808", "COM1"); forgotten by conn_reset */
+void conn_main(const char *name);
+/* 1 when the program's own connection shows no data although other traffic may be counted: the connection the finder
+ * found; else a TCP connection to another computer while nothing else carries data; else only broadcasts were seen.
+ * name: which one ("" for broadcasts only) */
+int conn_quiet(char *name, u32 cap);
 /* the rows to show: this PC's own traffic last, the others newest message first (whole seconds, then name,
  * so that rows do not jump about); returns how many there are in all */
 int conn_rows(conn *out, int max, u32 now);
@@ -38,4 +44,5 @@ void conn_num(char *out, u32 cap, u32 n);
 void conn_bytes(char *out, u32 cap, u64 n);
 void conn_ago(char *out, u32 cap, u32 ms);
 /* launch.c: a copy of the rows and the headline's numbers, under the listener's lock */
+int listener_quiet(char *name, u32 cap);
 int listener_conns(conn *out, int max, u32 *total, char *peer, u32 cap, int *peers);

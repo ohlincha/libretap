@@ -44,8 +44,13 @@ release, not from an old stick.
 
 **Tick 0.9.8, network programs built with .NET** (WCF and others that fetch Windows' network functions themselves): their
 traffic is now recorded at the system call, also when Tick comes after the program was started. Not recorded: Windows'
-registered I/O (RIO), `TransmitFile`/`TransmitPackets`, `WSASendMsg`/`WSARecvMsg`; the sender's address of unconnected UDP. If the
-window still says *Nothing seen yet from NAME.EXE* after two minutes, Tick cannot see the data: record the network itself
+registered I/O (RIO), `TransmitFile`/`TransmitPackets`, `WSASendMsg`/`WSARecvMsg`; the sender's address of unconnected UDP.
+Bytes sent are copied before Windows gets them, and booked with the number that really went out; when that is only known
+later the data says `pending`, and a send that then fails is noted (docs/FORMAT.md). Bytes received are copied when the
+program is told; if Tick's copy takes longer than some 10 ms (a very busy PC) the rest of that message is left out and
+counted as LOST. One case remains: a program that watches the finished flag in memory itself, without asking Windows,
+can use the buffer again within the millisecond before Tick has copied it; then those received bytes can be wrong. If the
+window still says *Nothing seen yet from NAME.EXE* or *NOT RECORDED* in red after two minutes, Tick cannot see the data: record the network itself
 (a switch with port mirroring and Wireshark) or, for a serial port, use a serial tap.
 
 ## Use

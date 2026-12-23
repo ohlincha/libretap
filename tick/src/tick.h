@@ -36,6 +36,7 @@ const char *listener_program(void);     /* its exe name */
 const char *listener_program_path(void);   /* its full path, "" if not known */
 int listener_extract(int id, const char *name, char *path);   /* embedded file -> <session>\tick\name */
 int listener_extract_to(int id, const char *name, const char *dir, char *path);   /* -> dir\name (dir ends with \) */
+void listener_main(const char *name);    /* what the finder found the program talking to: "10.10.0.1:808", "COM1" */
 void listener_port_hint(const char *port);
 /* the serial ports recorded so far, for the window's list (one per port the program has open) */
 typedef struct {
