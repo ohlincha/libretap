@@ -620,9 +620,20 @@ static DWORD WINAPI reader(LPVOID arg)
 void listener_session_changed(void)
 {
     lock();
-    drain(0xffffffffu);
-    if (ring) recev_lost(ring->drops, &last_drops, 1);
+    if (session_active()) conn_clear();
     if (ring) ring->active = session_active() ? 1 : 0;
+    set_status();
+    unlock();
+}
+
+void listener_pause(void)
+{
+    lock();
+    if (ring) {
+        ring->active = 0;
+        drain(0xffffffffu);
+        recev_lost(ring->drops, &last_drops, 1);
+    }
     set_status();
     unlock();
 }
@@ -839,7 +850,19 @@ static int make_ring(DWORD pid, int mode)
         copy_str(ring_note, "The listener from an older Tick (0.5-0.7) is still loaded in this program: reading its records.",
                  sizeof ring_note);
     else ring_note[0] = 0;
-    ring_init_version(ring, size, old == 1 ? 1 : RING_VERSION);
+    if (!recbuf && !(recbuf = rt_alloc(RING_MAXREC + 256))) return 0;
+    if (old && (old == 1 || old == RING_VERSION) && ring->size == size) {
+        /* a hook in the program may be writing a record this moment: leave the ring's bookkeeping as it is and
+         * only take out what an earlier recording left (one never finished: the reader skips it) */
+        DWORD t0 = GetTickCount();
+        ring->active = 0;
+        while (ring->tail != ring->reserve && GetTickCount() - t0 < 200)
+            if (!ring_get(ring, recbuf, RING_MAXREC + 256)) Sleep(1);
+        if (old == RING_VERSION) {
+            memset(ring->dev_handle, 0, sizeof ring->dev_handle);
+            memset(ring->dev_name, 0, sizeof ring->dev_name);
+        }
+    } else ring_init_version(ring, size, old == 1 ? 1 : RING_VERSION);
     ring->tick_pid = GetCurrentProcessId();
     ring->target_pid = pid;
     target_pid = pid;
@@ -861,8 +884,8 @@ static int make_ring(DWORD pid, int mode)
         copy_str(prog_utf8, u.p ? u.p : "", sizeof prog_utf8);
         sb_free(&u);
     }
+    last_drops = ring->drops;
     ring->active = session_active() ? 1 : 0;
-    last_drops = 0;
     bytes_in = bytes_out = 0;
     ports_seen[0] = 0;
     port_desc[0] = 0;

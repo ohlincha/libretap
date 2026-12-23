@@ -359,7 +359,9 @@ static void stop_recording(void)
 #endif
     if (!session_active()) return;
     capture_stop();
-    listener_session_changed();     /* drains what the listener still has, then pauses it */
+#ifndef TICK_SCREEN_ONLY
+    listener_pause();
+#endif
     if (session_pending_kb() > 1024) {      /* a slow stick: closing takes a moment */
         SetWindowTextA(h_stat1, "Writing the rest of the recording. Please wait...");
         UpdateWindow(h_stat1);

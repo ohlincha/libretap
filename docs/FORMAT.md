@@ -233,7 +233,8 @@ Tick session details (Tick 0.2; `recorder` is `"Tick 0.2.0"`, or `"TickEyes 0.4.
 - `open` adds `error` (Windows error code) when `ok` is false and `overlapped: true` for overlapped handles.
 - `call` events: `PurgeComm` (`flags`, hex), `SetupComm` (`in_queue`, `out_queue`), `DeviceIoControl` on a COM handle.
 - `status`/`error` texts tell when Tick started the program, when its listener became active, when the program
-  ended (with exit code), and when listener records were lost because Tick could not keep up.
+  ended (with exit code), and when listener records were lost because Tick could not keep up; that
+  `error` event has the number in `lost` too, and `session.json` has the sum in `lost` (from Tick 0.9.7; absent: none).
 - Network (Tick 0.4, `api-net`): one source `net` per program (`"process"`). Events carry `conn` (a connection id
   like `n3`, one per socket), `proto` (`tcp`/`udp`), `local` and `remote` (`"192.168.0.20:5000"`,
   `"[fe80:0:0:0:0:0:0:1]:5000"`): `open` (`call` `connect` or `accept`, `ok`, `error` = system error number),

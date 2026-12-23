@@ -2,7 +2,7 @@
 
 Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
 Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
-you do then. It describes Tick 0.9.6.
+you do then. It describes Tick 0.9.7.
 
 ## Automatic attaching (Tick 0.7.0 and later; tested on real Windows XP and 10 in virtual machines and on three instrument PCs)
 
@@ -85,7 +85,7 @@ keystrokes, but whatever is visible on the screen is in the pictures.
 
 **Tick hangs, crashes, or is closed with Task Manager.**
 The vendor program keeps running. If Tick was listening, the listener inside the vendor program keeps passing every
-call through unchanged; it never waits for Tick (when its 1 MB buffer is full it simply stops keeping records).
+call through unchanged; it never waits for Tick (when its 4 MB buffer is full, 1 MB on a PC short of memory, the record is left out and counted).
 The session is readable up to the moment Tick stopped. *What you do:* nothing for the instrument; start Tick again
 if you want to go on recording (a new session folder is made). The vendor program is no longer listened to until
 it is restarted from Tick. *Tested:* Tick killed while listening; the test program finished all its 20 exchanges
@@ -197,7 +197,7 @@ normally). **Not tested** with a real TLS instrument.
 
 The same rules hold: nothing is installed, no root is needed, the session folder (`TickSessions` next to `tick`,
 then your home folder, then `/tmp`) holds what Tick writes. Two small exceptions: while a program is listened to,
-the shared buffer lives in `/dev/shm/tick-ring-*` (1 MB; removed when Tick ends, or by the next Tick if Tick was
+the shared buffer lives in `/dev/shm/tick-ring-*` (4 MB; removed when Tick ends, or by the next Tick if Tick was
 killed), and `libtickhook.so` goes to `$XDG_RUNTIME_DIR` or `/tmp` if the session folder cannot hold programs. The
 listened-to program runs in its own process group: closing Tick's terminal or pressing keys in it does not stop
 the program. Restarting a running program (after asking) sends it SIGTERM, as closing it on the desktop does;

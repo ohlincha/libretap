@@ -22,6 +22,7 @@ typedef struct {
 } conn;
 
 void conn_reset(void);
+void conn_clear(void);         /* a new recording: counters from 0, the open devices keep their names */
 /* counts a data record; name: the serial port's name, 0 for others */
 void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now);
 /* the rows to show: this PC's own traffic last, the others newest message first (whole seconds, then name,

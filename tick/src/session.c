@@ -158,6 +158,7 @@ static int write_pass(void)
             broken_line = 1;
             lock();
             dropped += c->lines;
+            lost_total += c->lines;
             unlock();
         } else { broken_line = 0; dirty = 1; }
         lock();
@@ -270,6 +271,7 @@ int session_start(char *err, u32 errcap)
     if (active) return 1;
     lock();
     started_us = clock_now_us();
+    dropped = lost_total = 0;
     ended_us = 0;
     capture_proc[0] = 0;
     bytes = 0;
@@ -310,7 +312,6 @@ int session_start(char *err, u32 errcap)
     last_flush = p_ms();
     q_max = p_ram_mb() / 4;             /* a quarter of the memory, 16 to 64 MB */
     q_max = (q_max < 16 ? 16 : q_max > 64 ? 64 : q_max) << 20;
-    dropped = lost_total = 0;
     json_dirty = flush_now = closing = broken_line = dirty = 0;
     if (!wake) wake = p_event();
     writer_thread = 0;
@@ -333,7 +334,6 @@ void session_stop(void)
     lock();
     active = 0;
     ended_us = clock_now_us();
-    json_dirty = 1;
     unlock();
     closing = 1;
     if (writer_thread) {
@@ -345,6 +345,12 @@ void session_stop(void)
     pf_flush(hev);
     pf_close(hev);
     hev = 0;
+    {                                   /* last, so that it tells every loss */
+        sbuf j;
+        render_session_json(&j);
+        write_session_json(&j);
+        sb_free(&j);
+    }
     rt_free(q_spare);
     q_spare = 0;
     {
@@ -404,7 +410,7 @@ void ev_end(sbuf *b)
             bytes += b->len;
             if (keep) flush_now = 1;
             go = keep || q_mem > CHUNK || !writer_thread;
-        } else dropped++;
+        } else { dropped++; lost_total++; }
     }
     unlock();
     if (go) kick();

@@ -11,11 +11,12 @@ void recev_reset(void) { ndevs = 0; }
 void recev_lost(u32 drops, u32 *last_drops, int now)
 {
     static u32 untold, told_at;
-    u32 n = drops - *last_drops + session_take_dropped();
+    u32 ringed = drops - *last_drops, n = ringed + session_take_dropped();
     sbuf b;
     *last_drops = drops;
     if (!session_active()) { untold = 0; return; }
-    if (n) { session_add_lost(n); untold += n; }
+    if (ringed) session_add_lost(ringed);
+    untold += n;
     if (!untold || (!now && p_ms() - told_at < 1000)) return;
     sb_init(&b, 160);
     ev_begin(&b, clock_now_us(), "error");

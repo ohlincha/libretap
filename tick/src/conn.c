@@ -7,8 +7,10 @@ static conn tab[CONN_MAX];
 static int ntab;
 static struct { char port[8]; char name[24]; } dev[64];
 static int ndev;
+static u32 gone_n, gone_local;          /* messages of connections that had to make room */
 
-void conn_reset(void) { ntab = ndev = 0; }
+void conn_clear(void) { ntab = 0; gone_n = gone_local = 0; }
+void conn_reset(void) { conn_clear(); ndev = 0; }
 
 static void put(char *out, u32 cap, const char *s) { cat_str(out, s, cap); }
 
@@ -29,6 +31,7 @@ static conn *find(const char *name, int local, u32 now)
     else {                      /* full: the one quiet for the longest time makes room */
         for (i = 1; i < ntab; i++) if (now - tab[i].t > now - tab[old].t) old = i;
         i = old;
+        if (tab[i].local) gone_local += tab[i].n_out + tab[i].n_in; else gone_n += tab[i].n_out + tab[i].n_in;
     }
     memset(&tab[i], 0, sizeof tab[i]);
     copy_str(tab[i].name, name, sizeof tab[i].name);
@@ -93,6 +96,8 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
     char nm[64];
     int i;
     nm[0] = 0;
+    /* a call that failed sent nothing (its record keeps the bytes; ~0: still under way) */
+    if ((r->type == REC_NET_SEND || r->type == REC_WRITE) && !r->b && r->a) return;
     if (r->type >= REC_NET_OPEN && r->type <= REC_NET_CLOSE) {
         const tick_net *ni = (const tick_net *)p;
         u32 id = 0;
@@ -189,6 +194,7 @@ u32 conn_total(char *peer, u32 cap, int *peers)
         }
         if (j == i) ++*peers;
     }
+    sum += gone_n + (real || gone_n ? 0 : gone_local);
     if (best >= 0) peer_of(peer, cap, tab[best].name);
     return sum;
 }
@@ -237,7 +243,7 @@ void conn_num(char *out, u32 cap, u32 n)
 
 void conn_bytes(char *out, u32 cap, u64 n)
 {
-    u32 kb = (u32)(n >> 10);
+    u32 kb = n >> 42 ? 0xffffffffu : (u32)(n >> 10);
     out[0] = 0;
     if (n < 10240) { putu(out, cap, (u32)n); put(out, cap, " B"); }
     else if (kb < 10240) { putu(out, cap, kb); put(out, cap, " KB"); }

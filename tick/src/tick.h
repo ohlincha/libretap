@@ -28,6 +28,7 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
 int attach_process(DWORD pid, const char *name, char *err, u32 errcap);
 int listener_running(void);
 void listener_session_changed(void);    /* recording started/stopped */
+void listener_pause(void);              /* before Stop: the hooks stop recording, the rest is taken over */
 void listener_detach_all(void);         /* Tick is closing */
 const char *listener_status(void);      /* short text for the window */
 DWORD listener_pid(void);               /* process listened to, 0 if none */

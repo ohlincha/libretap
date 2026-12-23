@@ -71,7 +71,7 @@ u32 session_bytes_kb(void);
  * thread that empties the listener's ring. A full queue drops events and counts them. */
 u32 session_pending_kb(void);           /* queued, not yet written */
 u32 session_take_dropped(void);         /* events dropped since the last call because the queue was full */
-void session_add_lost(u32 n);           /* the listener reports a loss (in the ring or the queue) */
+void session_add_lost(u32 n);           /* the listener reports a loss in the ring; the queue counts its own */
 u32 session_lost(void);                 /* the whole loss of this session */
 int session_write_failed(void);
 void session_set_note(const char *note);

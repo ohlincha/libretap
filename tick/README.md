@@ -57,9 +57,14 @@ release, not from an old stick.
    folder; it never saves anywhere else on its own. Start Tick from the unzipped `Tick.exe`, not from inside the
    zip (Tick warns if it runs from a temporary copy). **Experimental:** while recording, Tick looks for the program
    that holds a port of the ticked kind ("Waiting for a program to open a serial port...") and listens to it
-   ("Listening to VENDOR.EXE on COM1" and, from Tick 0.8.2, always "Listening: N bytes sent, M received", from 0;
-   interface-card calls are counted too). If the counts stay at 0 while the program works the instrument, Tick is
-   not seeing its traffic: note it and use a serial tap.
+   ("Listening to VENDOR.EXE on COM1"). **Live view (Tick 0.9.7):** one line says whether anything is recorded:
+   "Recording: 1,240 messages between VENDOR.EXE and 10.10.0.1", or "Nothing seen yet from VENDOR.EXE." with what to
+   do. Below it, at most six connections (serial port, address, USB device, card), newest first: messages and bytes
+   sent and received, the time since the last one, and the last request (its first line, or its first bytes in hex).
+   A message is what goes one way until the other side answers, or until a pause of half a second. Traffic inside
+   the PC ("This PC") is listed last. If Tick could not keep up, a red line says how much is missing.
+   If nothing appears while the program works the instrument, Tick is not seeing its traffic: note it and use a
+   serial tap.
    A program that an older Tick listened to keeps that Tick's listener until the program ends (a DOS program:
    until NTVDM ends, often only at a restart). Tick 0.8.3 reads a 0.5-0.7 listener's records ("The listener from
    an older Tick ... reading its records"); Tick 0.8.0-0.8.2 recorded nothing from such a program, only "records
@@ -327,6 +332,8 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+@@TESTED@@
 
 Tick 0.9.6 (2026-12-09), *network on real Windows*: in a Windows 10 VM (VirtualBox) an FTIR vendor program that
 talks HTTP to its bench through WinINet was run against an emulated bench. Started from Tick, every request and
