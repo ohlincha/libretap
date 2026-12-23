@@ -522,6 +522,10 @@ not followed: the finder looks for whichever process holds the port (as with `MS
 service is skipped. Data a card's driver moves through memory it shares with the program passes no call and is
 not recorded (Tick notes `\Device\PhysicalMemory` use; other shared memory is not detected).
 
+**Limit, device reads by event:** when a program calls the system directly (not through the usual Windows functions), and a second thread
+of it waits for the event before the read even starts and wipes the buffer at once, Tick may record what is in the buffer afterwards. Reads
+through a completion port, and those a program waits for itself, are copied before the program goes on.
+
 ## If a protection program refuses Tick
 
 Tick then says **NOT RECORDED** in red, with the reason; the screen is still recorded and the instrument's program runs on. Record

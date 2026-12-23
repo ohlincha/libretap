@@ -390,10 +390,9 @@ static int on_poller(void) { return GetCurrentThreadId() == poller_tid; }
  * copy is not trusted and nobody waits for it again */
 static void copy_wait(const volatile u32 *is, u32 id, const volatile int *busy, volatile int *late)
 {
-    int k;
     DWORD t0 = GetTickCount();
     if (on_poller() || *late) return;
-    for (k = 0; k < 20 && *is == id && *busy && GetTickCount() - t0 < 16; k++) Sleep(0);
+    while (*is == id && *busy && GetTickCount() - t0 < 16) Sleep(0);
     lock();
     if (*is == id && *busy) *late = 1;
     unlock();
