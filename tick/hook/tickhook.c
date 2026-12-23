@@ -121,18 +121,16 @@ static int safe_copy(void *dst, const void *src, u32 n)
 static void lost(void) { __sync_fetch_and_add(&R->drops, 1); }
 
 /* room for the copies: no heap (its lock may be held by the program), no big frames on the program's stacks.  Held for
- * microseconds; a thread that finds none waits at most some 10 ms, then the bytes are lost and counted */
-#define NSNAP 4
+ * microseconds, or until a call returns whose end another thread was told first.  Nobody waits for one: is there none, the
+ * bytes are lost and counted */
+#define NSNAP 8
 static u8 snap_mem[NSNAP][RING_MAXREC];
 static volatile LONG snap_used[NSNAP];
 
 static u8 *snap_get(void)
 {
-    int i, k;
-    for (k = 0; k < 30; k++) {
-        for (i = 0; i < NSNAP; i++) if (!__sync_lock_test_and_set(&snap_used[i], 1)) return snap_mem[i];
-        Sleep(k < 20 ? 0 : 1);
-    }
+    int i;
+    for (i = 0; i < NSNAP; i++) if (!__sync_lock_test_and_set(&snap_used[i], 1)) return snap_mem[i];
     return 0;
 }
 
@@ -386,14 +384,16 @@ static u32 ov_id(const OVERLAPPED *ov)
 static DWORD poller_tid;
 static int on_poller(void) { return GetCurrentThreadId() == poller_tid; }
 
-/* another thread is copying the bytes of the same operation (*busy, while *is == id): wait for it, because the program uses
- * the buffer again as soon as this thread returns: microseconds, at most some 10 ms.  Is it still not ready then, it is
- * told that its copy cannot be trusted */
+/* another thread is copying the bytes of the same operation (*busy, while *is == id): let it finish, because the program uses
+ * the buffer again as soon as this thread returns.  That takes microseconds; this thread gives way for at most one or two
+ * ticks of the clock (about 20 ms), and only once for each operation.  Is the other one still not ready then (it may have been ended), its
+ * copy is not trusted and nobody waits for it again */
 static void copy_wait(const volatile u32 *is, u32 id, const volatile int *busy, volatile int *late)
 {
     int k;
-    if (on_poller()) return;
-    for (k = 0; k < 30 && *is == id && *busy; k++) Sleep(k < 20 ? 0 : 1);
+    DWORD t0 = GetTickCount();
+    if (on_poller() || *late) return;
+    for (k = 0; k < 20 && *is == id && *busy && GetTickCount() - t0 < 16; k++) Sleep(0);
     lock();
     if (*is == id && *busy) *late = 1;
     unlock();
@@ -1324,7 +1324,8 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
         if (r == 0) nov_end(id, ov, got, 0);        /* got and ov may be gone: read only if nobody was told yet */
         else if (err == WSA_IO_PENDING) nov_seen(id);
         else nov_end(id, 0, 0, 0);
-    } else if (e >= 0 && r == 0 && !use && got && safe_copy(&k, got, sizeof k) && k)
+    } else if (e >= 0 && r == 0 && !use && got && !safe_copy(&k, got, sizeof k)) lost();
+    else if (e >= 0 && r == 0 && !use && got && k)
         net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, k, 0, 0, 0, 0);
     SetLastError(err);
     return r;
@@ -1351,7 +1352,8 @@ static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LP
         if (r == 0) nov_end(id, ov, got, 0);        /* got and ov may be gone: read only if nobody was told yet */
         else if (err == WSA_IO_PENDING) nov_seen(id);
         else nov_end(id, 0, 0, 0);
-    } else if (e >= 0 && r == 0 && !use && got && safe_copy(&k, got, sizeof k) && k)
+    } else if (e >= 0 && r == 0 && !use && got && !safe_copy(&k, got, sizeof k)) lost();
+    else if (e >= 0 && r == 0 && !use && got && k)
         net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, k, 0, 0, from,
                       from && fromlen && safe_copy(&fl2, fromlen, sizeof fl2) ? fl2 : 0);
     SetLastError(err);
@@ -2666,6 +2668,8 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
     int ours = 0;
     u32 id = 0;
     ULONG_PTR was[2] = {IO_PENDING, 0};
+    u8 small[256];                  /* a short input, copied before the call: later the program may use its buffer again */
+    int have = 0;
     LONG st;
     if (R && R->active && (code >> 16 == 1 || code >> 16 == 0x12)) {
         DWORD err = GetLastError();
@@ -2690,6 +2694,7 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
                 id = pend_before(io, h, ev, apc, ctx, out, nout, port, code, was);
                 tick_out();
             } else if (ours) pend_other_use(ev);
+            have = ours && port[0] == 'u' && in && nin && nin <= sizeof small && safe_copy(small, in, nin);
         }
         SetLastError(err);
     }
@@ -2704,7 +2709,9 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
             u8 *t = snap_get(), *o = t ? t + DEV_CAP : 0;
             tk_iosb v;
             /* the call is recorded also when its bytes could not be copied (counted as lost) */
-            ni = grab(t, in, ni);
+            if (have && t) memcpy(t, small, ni);
+            else if (ni && at >= 0 && pend[at].told) { ni = 0; lost(); }        /* the program has gone on: not to be trusted */
+            else ni = grab(t, in, ni);
             if (at >= 0 && pend[at].told) {             /* the program heard of the end first: that thread has copied it */
                 if (NT_OK(st)) { o = pend[at].snap; no = pend[at].snap_n; }
             } else if (mine && NT_OK(st) && out && io) {
