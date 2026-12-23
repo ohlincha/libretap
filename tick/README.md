@@ -518,3 +518,8 @@ NTVDM at all. A program whose instrument link runs in another process (a helper 
 not followed: the finder looks for whichever process holds the port (as with `MSLambdaServer.exe`), but a
 service is skipped. Data a card's driver moves through memory it shares with the program passes no call and is
 not recorded (Tick notes `\Device\PhysicalMemory` use; other shared memory is not detected).
+
+## If a protection program refuses Tick
+
+Tick then says **NOT RECORDED** in red, with the reason; the screen is still recorded and the instrument's program runs on. Record
+outside the PC instead (serial tap, mirrored network port), or ask IT for an exception first. More in [SAFETY.md](SAFETY.md).

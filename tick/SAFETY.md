@@ -249,3 +249,17 @@ program went on). Not tested on a real old Linux instrument PC.
 
 The test scripts are `tests/wine-test.sh`, `tests/wine-safety.sh` and `tests/wine-test64.sh`. The worst cases
 above were run with Tick 0.1.0 and again with 0.2.0 (same results), with a 32-bit test program.
+
+## PCs with a protection program
+
+Tick records what a program sends by loading a small listener into that program. Protection programs (antivirus,
+"endpoint protection") look for exactly this, because malicious software does it too. Some of them therefore refuse
+Tick; the watched program then runs on normally, and Tick says in red **NOT RECORDED** with the reason, in its window and in the recording. The screen
+is still recorded. On a PC managed by an IT department such a refusal may also reach them as an alert.
+
+What to do:
+
+- Record outside the PC: a serial tap in the cable, or a network switch that mirrors the port. Nothing runs on the PC then.
+- Or ask the IT department for an exception for Tick on that PC, before the visit. Give them this file, the source code
+  and the checksums of the release.
+- Do not switch the protection off, and do not rename or change Tick to get past it.
