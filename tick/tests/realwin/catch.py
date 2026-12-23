@@ -9,10 +9,9 @@ while time.time() < end:
         c, _ = srv.accept()
     except TimeoutError:
         continue
-    with c:
-        c.settimeout(20)
+    c.settimeout(20)
+    with c, c.makefile("rb") as f:
         try:
-            f = c.makefile("rb")
             name = f.readline(400).decode("latin1").strip().replace("\\", "/")
             size = int(f.readline(20))
             data = f.read(size)

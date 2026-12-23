@@ -330,7 +330,10 @@ static void test_sent(void)
     r.type = REC_NET_SENT; r.a = 200; r.b = 1; r.handle = 45;       /* another socket's */
     ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
     if (ring_sent(h, &s) != 2) { puts("sent: other socket"); exit(1); }
-    r.b = 150; r.handle = 44;
+    r.b = 0xffffffffu; r.handle = 44;                               /* on its way, then the end of it */
+    ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
+    if (ring_sent(h, &s) != 1 || s != 0xffffffffu) { puts("sent: pending"); exit(1); }
+    r.b = 150;
     ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
     if (ring_sent(h, &s) != 1 || s != 150) { puts("sent: outcome"); exit(1); }
     ring_get(h, buf, sizeof buf);

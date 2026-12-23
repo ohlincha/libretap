@@ -106,8 +106,9 @@ static int ring_look(ring_hdr *h, u32 t, sent_rec *s, u32 *len)
     *len = hdr & ~RING_DONE;
     if (!(hdr & RING_DONE) || *len < sizeof(ring_rec) || *len > h->size / 4 || (*len & 3)) return 0;
     __sync_synchronize();
-    copy_out(h, t, s, *len < sizeof *s ? (u32)sizeof(ring_rec) : (u32)sizeof *s);
-    if (*len < sizeof *s || s->r.dlen < sizeof(tick_net)) s->n.pad = 0;
+    copy_out(h, t, &s->r, (u32)sizeof s->r);
+    if (*len < sizeof s->r + sizeof s->n || s->r.dlen < sizeof s->n) s->n.pad = 0;
+    else copy_out(h, t + (u32)sizeof s->r, &s->n, (u32)sizeof s->n);
     return 1;
 }
 
@@ -115,21 +116,24 @@ int ring_sent(ring_hdr *h, u32 *sent)
 {
     static struct { ring_hdr *h; u32 at, handle, sent; u16 id; } last;  /* one long send is many records */
     sent_rec a, b;
-    u32 t = h->tail, len, i;
+    u32 t = h->tail, len, i, end = 1024;
+    int told = 0;
     if (!ring_look(h, t, &a, &len) || a.r.type != REC_NET_SEND || a.r.b != 0xffffffffu || !a.n.pad) return 0;
-    if (last.h == h && last.id == a.n.pad && last.handle == a.r.handle && last.at - t <= h->size) {
+    if (last.sent != 0xffffffffu && last.h == h && last.id == a.n.pad && last.handle == a.r.handle && last.at - t <= h->size) {
         *sent = last.sent;
         return 1;
     }
-    for (i = 0, t += len; i < 1024; i++, t += len) {
-        if (!ring_look(h, t, &b, &len)) return 2;
+    for (i = 0, t += len; i < end; i++, t += len) {
+        if (!ring_look(h, t, &b, &len)) return told ? 1 : 2;
         if (b.r.type == REC_NET_SENT && b.n.pad == a.n.pad && b.r.handle == a.r.handle) {
             last.h = h; last.at = t; last.handle = a.r.handle; last.id = a.n.pad;
             *sent = last.sent = b.r.b;
-            return 1;
+            if (b.r.b != 0xffffffffu) return 1;
+            told = 1;                       /* on its way: is the end of it here too? */
+            end = i + 64;
         }
     }
-    return 3;
+    return told ? 1 : 3;
 }
 
 const char *ring_call_name(u32 c, int posix)

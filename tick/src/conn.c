@@ -21,6 +21,10 @@ void conn_main(const char *name) { copy_str(main_name, name, sizeof main_name); 
 static int same_peer(const char *a, const char *b)
 {
     u32 i = 0;
+    if (a[0] == '[') {                              /* IPv6 has colons of its own */
+        while (a[i] && a[i] == b[i] && a[i] != ']') i++;
+        return a[i] == ']' && b[i] == ']';
+    }
     while (a[i] && a[i] == b[i] && a[i] != ':') i++;
     return (!a[i] || a[i] == ':') && (!b[i] || b[i] == ':');
 }
