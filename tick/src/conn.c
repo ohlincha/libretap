@@ -176,7 +176,7 @@ static void peer_of(char *out, u32 cap, const char *name)
 
 u32 conn_total(char *peer, u32 cap, int *peers)
 {
-    int i, j, best = -1, real = 0;
+    int i, j, best = -1, real = gone_n != 0;
     u32 sum = 0;
     char a[64], b[64];
     peer[0] = 0;
@@ -194,7 +194,7 @@ u32 conn_total(char *peer, u32 cap, int *peers)
         }
         if (j == i) ++*peers;
     }
-    sum += gone_n + (real || gone_n ? 0 : gone_local);
+    sum += gone_n + (real ? 0 : gone_local);
     if (best >= 0) peer_of(peer, cap, tab[best].name);
     return sum;
 }

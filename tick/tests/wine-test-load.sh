@@ -13,7 +13,7 @@ mkdir -p "$scratch"
 "$WINESERVER" -k 2>/dev/null || true
 port=5391
 python3 -I "$here/tests/sink.py" $port "$scratch/com1-link" & sink=$!
-trap 'kill $sink' EXIT
+trap 'kill $sink' EXIT; trap 'exit 1' TERM INT
 rc=0
 for bits in ${BITS:-32 64}; do for where in $port COM1; do for kind in burst steady; do
     t="$WINEPREFIX/drive_c/tick-load"

@@ -630,8 +630,13 @@ void listener_pause(void)
 {
     lock();
     if (ring) {
+        DWORD t0 = GetTickCount();
         ring->active = 0;
         drain(0xffffffffu);
+        while (ring->tail != ring->reserve && GetTickCount() - t0 < 200) {      /* a hook is just finishing one */
+            Sleep(1);
+            drain(0xffffffffu);
+        }
         recev_lost(ring->drops, &last_drops, 1);
     }
     set_status();
@@ -853,11 +858,12 @@ static int make_ring(DWORD pid, int mode)
     if (!recbuf && !(recbuf = rt_alloc(RING_MAXREC + 256))) return 0;
     if (old && (old == 1 || old == RING_VERSION) && ring->size == size) {
         /* a hook in the program may be writing a record this moment: leave the ring's bookkeeping as it is and
-         * only take out what an earlier recording left (one never finished: the reader skips it) */
+         * only take out what an earlier recording left */
         DWORD t0 = GetTickCount();
         ring->active = 0;
-        while (ring->tail != ring->reserve && GetTickCount() - t0 < 200)
+        while (ring->tail != ring->reserve && GetTickCount() - t0 < 2000)
             if (!ring_get(ring, recbuf, RING_MAXREC + 256)) Sleep(1);
+        while (ring->tail != ring->reserve) ring_skip(ring);     /* its thread was ended: as in reader() */
         if (old == RING_VERSION) {
             memset(ring->dev_handle, 0, sizeof ring->dev_handle);
             memset(ring->dev_name, 0, sizeof ring->dev_name);
