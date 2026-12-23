@@ -71,8 +71,9 @@ RowText describe(const Project& p, const TItem& i) {
         const QJsonObject src = s.source(e.src);
         if (dir == QLatin1String("a") || dir == QLatin1String("b")) {
             const QJsonObject names = src.value(QStringLiteral("names")).toObject();
-            const QString a = names.value(QStringLiteral("a")).toString(QStringLiteral("PC"));
-            const QString bn = names.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
+            QString a = names.value(QStringLiteral("a")).toString(QStringLiteral("PC"));
+            QString bn = names.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
+            if (s.turned.count(e.src) && pcByNames(a, bn) >= 0) a.swap(bn);   // found reversed: role names follow
             r.dir = s.role(e);
             r.who = dir == QLatin1String("a") ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
             if (src.value(QStringLiteral("kind")).toString() == QLatin1String("ethernet")) {   // which conversation

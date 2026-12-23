@@ -1263,6 +1263,7 @@ void MainWindow::reloadTimeline(double keep) {
                     .arg(s.session.count(QStringLiteral("frame")))
                     .arg(clock);
     }
+    for (const QString& n : project_.sideNotes) info << n.toHtmlEscaped();
     tlInfo_->setText(info.join(QStringLiteral("<br>")));
     std::vector<Row> rows;
     std::vector<std::pair<double, int>> traffic;

@@ -10,6 +10,7 @@
 // project_time = t + offset + drift * (t - t0) for each session; the first session (LibreTap's) is the reference.
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 
 #include <vector>
 
@@ -31,6 +32,8 @@ public:
     QString folder;                // empty: not saved yet (a session opened on its own)
     QString name;
     std::vector<ProjectSession> sessions;
+    QStringList sideNotes;         // what was found about the sides of the serial taps, in sentences
+    void findSides();              // done by load and addSession
 
     // A project folder, or a session folder (its project when it sits in one, else a project of one session).
     static bool load(const QString& path, Project* out, QString* error);

@@ -84,12 +84,12 @@ bool fixedDirection(const QString& kind) {
 }
 
 // 6-byte pieces of what one side sent (at most about 1 MB looked at), to match a tap line with a Tick direction
-std::set<quint64> pieces(const std::vector<Msg*>& list, int role) {
+std::set<quint64> pieces(const std::vector<Msg>& list, int role) {
     std::set<quint64> out;
     qint64 seen = 0;
-    for (const Msg* m : list) {
-        if (m->role != role) continue;
-        const QByteArray& b = m->bytes;
+    for (const Msg& m : list) {
+        if (m.role != role) continue;
+        const QByteArray& b = m.bytes;
         for (int i = 0; i + 6 <= b.size(); ++i) {
             quint64 h = 0;
             for (int k = 0; k < 6; ++k) h = (h << 8) | uchar(b[i + k]);
@@ -106,75 +106,107 @@ size_t common(const std::set<quint64>& a, const std::set<quint64>& b) {
     return n;
 }
 
-// Rule 3 of detectSides. One side breaks the silence with a short message, the other answers at once and sends far more: the first is
-// the PC. A slow instrument whose PC asks again at once looks the same from the other side, but its silences are its
-// own thinking time (150 ms) and its answers are seldom much shorter than the questions; hence the long pause, the
-// margins on every count, and that the same side must open the recording. Returns the role, or -1 (not clear).
-int pollingSide(const std::vector<Msg*>& list, QString* why, const QChar letter[2]) {
+// Polling: after a pause one side sends a short message and the other answers at once with at least three times as
+// many bytes, measured exchange by exchange (unrelated bulk traffic says nothing). Returns the role that asks, or -1.
+// An instrument that acknowledges blocks of an upload after thinking about each looks exactly the same (numbered
+// acknowledgements and blocks of varying length included), so this is only ever a suspicion.
+int pollingSide(const std::vector<Msg>& list, QString* why, const QChar letter[2]) {
     constexpr double kPause = 0.3, kAnswer = 0.05;   // s
     constexpr int kShort = 16;                       // bytes
-    qint64 bytes[2] = {0, 0};
-    int starts[2] = {0, 0}, answered[2] = {0, 0};
-    std::vector<int> length[2];
-    for (size_t i = 0; i < list.size(); ++i) {
-        const Msg& m = *list[i];
-        bytes[m.role] += m.bytes.size();
-        if (i == 0 || m.t - list[i - 1]->end < kPause) continue;
+    int starts[2] = {0, 0}, answered[2] = {0, 0}, larger[2] = {0, 0}, brief[2] = {0, 0};
+    for (size_t i = 1; i < list.size(); ++i) {
+        const Msg& m = list[i];
+        if (m.t - list[i - 1].end < kPause) continue;
         ++starts[m.role];
-        length[m.role].push_back(int(m.bytes.size()));
-        if (i + 1 < list.size() && list[i + 1]->role != m.role && list[i + 1]->t - m.end <= kAnswer) ++answered[m.role];
+        if (i + 1 >= list.size() || list[i + 1].role == m.role || list[i + 1].t - m.end > kAnswer) continue;
+        qint64 answer = 0;
+        for (size_t j = i + 1; j < list.size() && list[j].role != m.role; ++j) answer += list[j].bytes.size();
+        ++answered[m.role];
+        brief[m.role] += m.bytes.size() <= kShort;
+        larger[m.role] += answer >= 3 * m.bytes.size();
     }
-    const int pc = starts[0] > starts[1] ? 0 : 1, all = starts[0] + starts[1];
-    if (starts[pc] < 20 || starts[pc] * 10 < all * 9 || answered[pc] * 10 < starts[pc] * 8) return -1;
-    if (bytes[1 - pc] < 3 * bytes[pc] || list.front()->role != pc) return -1;
-    std::vector<int>& len = length[pc];
-    std::nth_element(len.begin(), len.begin() + long(len.size() / 2), len.end());
-    if (len[len.size() / 2] > kShort) return -1;
-    *why = QStringLiteral("after a pause line %1 speaks first (%2 of %3 times) with a short message, and line %4 answers within "
-                          "%5 ms and sends %6 times as many bytes")
-               .arg(letter[pc]).arg(starts[pc]).arg(all).arg(letter[1 - pc]).arg(int(kAnswer * 1000))
-               .arg(double(bytes[1 - pc]) / double(bytes[pc]), 0, 'f', 1);
+    const int pc = starts[0] > starts[1] ? 0 : 1, all = starts[0] + starts[1], n = answered[pc];
+    if (n < 20 || starts[pc] * 10 < all * 9 || n * 10 < starts[pc] * 8) return -1;
+    if (larger[pc] * 10 < n * 8 || brief[pc] * 2 < n) return -1;
+    *why = QStringLiteral("after a pause line %1 speaks first (%2 of %3 times), and line %4 answers within %5 ms, in %6 of %7 "
+                          "exchanges with at least 3 times as many bytes")
+               .arg(letter[pc]).arg(starts[pc]).arg(all).arg(letter[1 - pc]).arg(int(kAnswer * 1000)).arg(larger[pc]).arg(n);
     return pc;
 }
 
-// Which side of a serial tap is the PC?  Lines a/b come from the tap's wiring (a = the PC's TX). They are turned
-// round only on evidence:
+// One source's messages, for finding the sides
+struct SideList {
+    Session* s = nullptr;
+    QString src, link;
+    std::vector<Msg> list;
+};
+}  // namespace
+
+// Which side of a serial tap is the PC?  Lines a/b come from the tap's wiring (a = the PC's TX). A source that says
+// it ("pc") is always followed. Otherwise the lines are turned round only on evidence:
 //  1. content: one side sends command-shaped messages ("REG:SCAN:DATA?") and the other does not;
 //  2. a source that knows the direction (Tick, inside the vendor program) carried the same bytes.
-//  3. asked only when those two say nothing: polling (pollingSide below).
-// Timing alone is not evidence: in a polling loop the PC may ask again 5 ms after an answer while the instrument takes
+// Timing is not evidence: in a polling loop the PC may ask again 5 ms after an answer while the instrument takes
 // 150 ms to answer (the Lambda 750), or the other way round. It is only reported when nothing else settles it.
-void detectSides(std::vector<Msg>& msgs, QStringList* notes) {
-    std::map<QString, std::vector<Msg*>> byLink;
-    std::map<QString, QString> kindOf;
-    for (Msg& m : msgs)
-        if (!m.control) byLink[m.link].push_back(&m), kindOf[m.link] = m.kind;
+QStringList resolveSides(const std::vector<Session*>& sessions) {
+    QStringList notes;
+    std::vector<SideList> taps, ticks;
+    for (Session* s : sessions) {
+        s->turned.clear();
+        std::map<QString, std::pair<bool, size_t>> where;   // source → (tap, index)
+        std::set<QString> other;
+        for (const Event& e : s->events) {
+            if (e.kind != QLatin1String("data") || other.count(e.src)) continue;
+            auto it = where.find(e.src);
+            if (it == where.end()) {
+                const QString kind = s->sourceKind(e.src);
+                const bool tick = kind == QLatin1String("api-serial");
+                if (!tick && fixedDirection(kind)) {
+                    other.insert(e.src);
+                    continue;
+                }
+                std::vector<SideList>& to = tick ? ticks : taps;
+                it = where.emplace(e.src, std::make_pair(!tick, to.size())).first;
+                to.push_back({s, e.src, linkOf(*s, e), {}});
+            }
+            Msg m;
+            m.t = e.t;
+            m.end = std::max(e.t, e.o.value(QStringLiteral("end")).toDouble(e.t));
+            m.role = s->role(e) == 0 ? 0 : 1;
+            m.bytes = e.bytes();
+            if (!m.bytes.isEmpty()) (it->second.first ? taps : ticks)[it->second.second].list.push_back(std::move(m));
+        }
+    }
     static const QString fix = QStringLiteral("To change the names in the recording: LibreTapCLI relabel REC --swap");
-    for (auto& [link, list] : byLink) {
-        if (fixedDirection(kindOf[link])) continue;
+    for (SideList& tap : taps) {
+        const std::vector<Msg>& list = tap.list;
+        const QString& link = tap.link;
+        if (list.empty()) continue;
+        const QJsonObject source = tap.s->source(tap.src);
+        const bool pcB = pcIsLineB(source), said = pcIsSaid(source);
+        const QString as = said || pcB ? QStringLiteral("named") : QStringLiteral("wired");
         // the line behind each role as the recording names them (a = PC, unless it was relabelled)
-        const bool pcB = list.front()->lineB != (list.front()->role == 1);
         const QChar letter[2] = {pcB ? QLatin1Char('b') : QLatin1Char('a'), pcB ? QLatin1Char('a') : QLatin1Char('b')};
         // 0. noise: a floating input or pickup on a lead is not traffic, and says nothing about sides
         bool noisy = false;
         for (int role = 0; role < 2; ++role) {
             QByteArray all;
-            for (const Msg* m : list)
-                if (m->role == role && all.size() < (1 << 20)) all += m->bytes;
+            for (const Msg& m : list)
+                if (m.role == role && all.size() < (1 << 20)) all += m.bytes;
             const ByteLook l = lookAt(all);
             if (l.noise()) {
                 noisy = true;
-                if (notes) *notes << noiseSentence(QStringLiteral("%1 line %2").arg(link).arg(letter[role]), l);
+                notes << noiseSentence(QStringLiteral("%1 line %2").arg(link).arg(letter[role]), l);
             }
         }
         if (noisy) continue;
         // 1. content
         int cmd[2] = {0, 0};
         QByteArray example[2];
-        for (const Msg* m : list)
-            if (commandShaped(m->bytes)) {
-                if (!cmd[m->role]) example[m->role] = m->bytes.trimmed().left(30);
-                ++cmd[m->role];
+        for (const Msg& m : list)
+            if (commandShaped(m.bytes)) {
+                if (!cmd[m.role]) example[m.role] = m.bytes.trimmed().left(30);
+                ++cmd[m.role];
             }
         int pc = -1;   // the role that is the PC's, by evidence
         QString why;
@@ -186,76 +218,62 @@ void detectSides(std::vector<Msg>& msgs, QStringList* notes) {
                       .arg(letter[1 - pc]).arg(cmd[1 - pc]);
         }
         // 2. a source that knows the direction and carried the same bytes
-        if (pc < 0) {
+        if (pc < 0 && !ticks.empty()) {
             const auto t0 = pieces(list, 0), t1 = pieces(list, 1);
-            for (auto& [other, olist] : byLink) {
-                if (kindOf[other] != QLatin1String("api-serial")) continue;
-                const auto o0 = pieces(olist, 0), o1 = pieces(olist, 1);
+            for (const SideList& tick : ticks) {
+                const auto o0 = pieces(tick.list, 0), o1 = pieces(tick.list, 1);
                 const size_t straight = common(t0, o0) + common(t1, o1), crossed = common(t0, o1) + common(t1, o0);
                 if (std::max(straight, crossed) < 20 || std::max(straight, crossed) < 3 * std::min(straight, crossed)) continue;
                 pc = straight >= crossed ? 0 : 1;
                 why = QStringLiteral("the same bytes were recorded by %1 (Tick, inside the vendor program), which knows the "
-                                     "direction").arg(other);
+                                     "direction").arg(tick.link);
                 break;
-            }
-        }
-        // 3. polling. Someone who relabelled the lines (b = PC) knew better than a pattern: then it is only said.
-        bool polling = false;
-        if (pc < 0) {
-            pc = pollingSide(list, &why, letter);
-            polling = pc >= 0;
-            if (pc == 1 && pcB) {
-                if (notes)
-                    *notes << QStringLiteral("%1: the recording names line b as the PC, and it is analysed that way, but line a looks "
-                                             "like the PC side: %2. %3").arg(link, why, fix);
-                continue;
             }
         }
         // timing: reported, never acted on
         QString timing;
         bool timingSaysB = false;
-        if (!polling) {
-            std::vector<double> after[2];
-            for (size_t i = 0; i + 1 < list.size(); ++i)
-                if (list[i]->role != list[i + 1]->role) after[list[i]->role].push_back(list[i + 1]->t - list[i]->t);
-            if (after[0].size() >= 20 && after[1].size() >= 20) {
-                auto median = [](std::vector<double>& v) {
-                    std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
-                    return v[v.size() / 2];
-                };
-                const double m0 = median(after[0]), m1 = median(after[1]);
-                if ((m0 > 3 * m1 && m0 > 0.02) || (m1 > 3 * m0 && m1 > 0.02)) {
-                    timingSaysB = m0 > m1;   // "the side that is answered quickly asks": often wrong
-                    timing = QStringLiteral("line %1's messages are followed by %2 ms, line %3's by %4 ms")
-                                 .arg(letter[0]).arg(m0 * 1000, 0, 'f', 0).arg(letter[1]).arg(m1 * 1000, 0, 'f', 0);
-                }
+        std::vector<double> after[2];
+        for (size_t i = 0; i + 1 < list.size(); ++i)
+            if (list[i].role != list[i + 1].role) after[list[i].role].push_back(list[i + 1].t - list[i].t);
+        if (after[0].size() >= 20 && after[1].size() >= 20) {
+            auto median = [](std::vector<double>& v) {
+                std::nth_element(v.begin(), v.begin() + long(v.size() / 2), v.end());
+                return v[v.size() / 2];
+            };
+            const double m0 = median(after[0]), m1 = median(after[1]);
+            if ((m0 > 3 * m1 && m0 > 0.02) || (m1 > 3 * m0 && m1 > 0.02)) {
+                timingSaysB = m0 > m1;   // "the side that is answered quickly asks": often wrong
+                timing = QStringLiteral("line %1's messages are followed by %2 ms, line %3's by %4 ms")
+                             .arg(letter[0]).arg(m0 * 1000, 0, 'f', 0).arg(letter[1]).arg(m1 * 1000, 0, 'f', 0);
             }
         }
-        if (pc == 1) {
-            for (Msg* m : list) {
-                m->role = 1 - m->role;
-                m->family = m->link + (m->role ? QStringLiteral(" ← ") : QStringLiteral(" → ")) + familyKey(m->bytes);
-            }
-            if (notes)
-                *notes << QStringLiteral("%1: line %2 is the PC side: %3; analysed that way.%4 %5")
-                              .arg(link, QString(letter[1]), why,
-                                   !timing.isEmpty() && !timingSaysB
-                                       ? QStringLiteral(" (The timing alone, %1, would suggest the opposite; the content decides.)").arg(timing)
-                                       : QString(),
-                                   fix);
+        if (pc == 1 && said) {
+            notes << QStringLiteral("%1: the recording says line %2 is the PC, and it is analysed that way, but line %3 looks like "
+                                    "the PC side: %4. %5").arg(link, QString(letter[0]), QString(letter[1]), why, fix);
+        } else if (pc == 1) {
+            tap.s->turned.insert(tap.src);
+            notes << QStringLiteral("%1: line %2 is the PC side: %3; analysed that way.%4 %5")
+                         .arg(link, QString(letter[1]), why,
+                              !timing.isEmpty() && !timingSaysB
+                                  ? QStringLiteral(" (The timing alone, %1, would suggest the opposite; the content decides.)").arg(timing)
+                                  : QString(),
+                              fix);
         } else if (pc == 0) {
-            if (notes && !timing.isEmpty() && timingSaysB)
-                *notes << QStringLiteral("%1: line %2 is the PC side, as %3: %4. (The timing alone, %5, would suggest the "
-                                         "opposite; the content decides.)")
-                              .arg(link, QString(letter[0]), pcB ? QStringLiteral("named") : QStringLiteral("wired"), why, timing);
-        } else if (notes && !timing.isEmpty() && timingSaysB) {
-            *notes << QStringLiteral("%1: the lines may be swapped (%2, which can mean %3 asks), but nothing in the content "
-                                     "settles it, so it is analysed as %4 (%5 = PC). If %3 is the PC: LibreTapCLI relabel REC --swap")
-                          .arg(link, timing, QString(letter[1]), pcB ? QStringLiteral("named") : QStringLiteral("wired"), QString(letter[0]));
+            if (!timing.isEmpty() && timingSaysB)
+                notes << QStringLiteral("%1: line %2 is the PC side, as %3: %4. (The timing alone, %5, would suggest the "
+                                        "opposite; the content decides.)").arg(link, QString(letter[0]), as, why, timing);
+        } else {
+            const int asks = pollingSide(list, &why, letter);
+            if (asks == 1 || (asks < 0 && !timing.isEmpty() && timingSaysB))
+                notes << QStringLiteral("%1: the lines may be swapped (%2, as when %3 is a PC that asks), but an instrument that "
+                                        "acknowledges blocks looks the same, so it is analysed as %4 (%5 = PC); if %3 is the PC, "
+                                        "turn it with LibreTapCLI relabel REC --swap")
+                             .arg(link, asks == 1 ? why : timing, QString(letter[1]), as, QString(letter[0]));
         }
     }
+    return notes;
 }
-}  // namespace
 
 std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* notes) {
     std::vector<Msg> out;
@@ -282,7 +300,6 @@ std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* not
             m.family = QStringLiteral("%1 → ctl %2 %3").arg(m.link, QString::fromLatin1(setup.left(2).toHex(' ')), w);
         } else {
             m.role = s.role(e) == 0 ? 0 : 1;
-            m.lineB = e.str("dir") == QLatin1String("b");
             m.bytes = e.bytes();
             if (m.bytes.isEmpty()) continue;
             m.text = textView(m.bytes, 200);
@@ -290,7 +307,7 @@ std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* not
         }
         out.push_back(std::move(m));
     }
-    detectSides(out, notes);
+    if (notes) *notes += p.sideNotes;
     return out;
 }
 

@@ -1,5 +1,7 @@
 #include "project.h"
 
+#include "analysis.h"
+
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -91,6 +93,7 @@ bool Project::load(const QString& path, Project* out, QString* error) {
         if (!Session::load(p.absolutePath(s), &s.session, error)) return false;
         p.sessions.push_back(std::move(s));
     }
+    p.findSides();
     *out = std::move(p);
     return true;
 }
@@ -161,8 +164,15 @@ bool Project::addSession(const QString& sessionFolder, QString* error, int* inde
     s.t0 = s.session.start();
     s.how = sessions.empty() ? QStringLiteral("reference") : QStringLiteral("none");
     sessions.push_back(std::move(s));
+    findSides();
     if (index) *index = int(sessions.size()) - 1;
     return true;
+}
+
+void Project::findSides() {
+    std::vector<Session*> all;
+    for (ProjectSession& s : sessions) all.push_back(&s.session);
+    sideNotes = resolveSides(all);
 }
 
 double Project::start() const {

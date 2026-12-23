@@ -142,20 +142,24 @@ QJsonObject Session::source(const QString& id) const {
 }
 
 int pcByNames(const QString& a, const QString& b) {
-    static const QRegularExpression pc(QStringLiteral("\\b(pc|computer|laptop)\\b"), QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression inst(QStringLiteral("\\binstrument\\b"), QRegularExpression::CaseInsensitiveOption);
-    const bool pa = pc.match(a).hasMatch(), pb = pc.match(b).hasMatch();
-    if (pa != pb) return pb ? 1 : 0;
-    const bool ia = inst.match(a).hasMatch(), ib = inst.match(b).hasMatch();
-    if (ia != ib) return ia ? 1 : 0;
-    return -1;
+    auto who = [](const QString& name) {   // 0 PC, 1 instrument, -1 neither
+        const QString n = name.trimmed().toLower();
+        if (n == QLatin1String("pc") || n == QLatin1String("computer")) return 0;
+        return n == QLatin1String("instrument") ? 1 : -1;
+    };
+    const int x = who(a), y = who(b);
+    return x < 0 || y < 0 || x == y ? -1 : x;
+}
+
+bool pcIsSaid(const QJsonObject& source) {
+    const QString pc = source.value(QStringLiteral("pc")).toString();
+    return pc == QLatin1String("a") || pc == QLatin1String("b");
 }
 
 bool pcIsLineB(const QJsonObject& source) {
     const QString kind = source.value(QStringLiteral("kind")).toString();
     if (!kind.isEmpty() && kind != QLatin1String("serial-tap")) return false;
-    const QString pc = source.value(QStringLiteral("pc")).toString();
-    if (pc == QLatin1String("a") || pc == QLatin1String("b")) return pc == QLatin1String("b");
+    if (pcIsSaid(source)) return source.value(QStringLiteral("pc")).toString() == QLatin1String("b");
     const QJsonObject names = source.value(QStringLiteral("names")).toObject();
     return pcByNames(names.value(QStringLiteral("a")).toString(), names.value(QStringLiteral("b")).toString()) == 1;
 }
@@ -165,7 +169,7 @@ int Session::role(const Event& e) const {
     if (dir == QLatin1String("out")) return 0;
     if (dir == QLatin1String("in")) return 1;
     if (dir != QLatin1String("a") && dir != QLatin1String("b")) return -1;
-    return (dir == QLatin1String("b")) != pcIsLineB(source(e.src)) ? 1 : 0;
+    return (dir == QLatin1String("b")) != (pcIsLineB(source(e.src)) != (turned.count(e.src) > 0)) ? 1 : 0;
 }
 
 bool Session::hasSourceKind(const QString& kind) const {

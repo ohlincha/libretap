@@ -165,7 +165,8 @@ QString describeEventLine(const QJsonObject& e, double t0, bool pcB) {
     const double rel = e.value(QStringLiteral("t")).toDouble() - t0;
     if (kind == QLatin1String("data")) {
         const QByteArray b = QByteArray::fromHex(e.value(QStringLiteral("hex")).toString().toLatin1());
-        return QStringLiteral("%1  %2  %3").arg(rel, 9, 'f', 3).arg((e.value(QStringLiteral("dir")).toString() == QLatin1String("a")) != pcB ? QStringLiteral("PC>INSTR") : QStringLiteral("INSTR>PC"), textView(b));
+        const QString dir = e.value(QStringLiteral("dir")).toString();
+        return QStringLiteral("%1  %2  %3").arg(rel, 9, 'f', 3).arg((dir == QLatin1String("a") || dir == QLatin1String("out")) != pcB ? QStringLiteral("PC>INSTR") : QStringLiteral("INSTR>PC"), textView(b));
     }
     if (kind == QLatin1String("mark"))
         return QStringLiteral("--- mark %1 at %2 s  %3").arg(e.value(QStringLiteral("n")).toInt()).arg(rel, 0, 'f', 3).arg(e.value(QStringLiteral("note")).toString());
@@ -1299,9 +1300,10 @@ int cmdRelabel(const QStringList& args) {
             nm.insert(QStringLiteral("a"), swap ? b : n[0].trimmed());
             nm.insert(QStringLiteral("b"), swap ? a : n[1].trimmed());
             if (src.value(QStringLiteral("kind")).toString() == QLatin1String("serial-tap")) {
-                const int said = swap ? -1 : pcByNames(n[0], n[1]);
-                const bool pcB = swap ? !pcIsLineB(src) : said >= 0 ? said == 1 : pcIsLineB(src);
-                src.insert(QStringLiteral("pc"), pcB ? QStringLiteral("b") : QStringLiteral("a"));
+                // names that do not say it must not settle it: only what was known already is kept
+                const int says = swap ? -1 : pcByNames(n[0], n[1]);
+                const bool pcB = swap ? !pcIsLineB(src) : says >= 0 ? says == 1 : pcIsLineB(src);
+                if (swap || says >= 0 || pcB) src.insert(QStringLiteral("pc"), pcB ? QStringLiteral("b") : QStringLiteral("a"));
             }
             src.insert(QStringLiteral("names"), nm);
             srcs[i] = src;
@@ -1419,6 +1421,7 @@ int cmdMatch(const QStringList& args) {
     }
     Session a, b;
     if (!loadSession(names[0], &a, &err) || !loadSession(names[1], &b, &err)) return fail(err);
+    resolveSides({&a, &b});
     const MatchResult m = matchSessions(a, b);
     printMatch(m);
     return m.ok ? 0 : 1;
