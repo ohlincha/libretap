@@ -400,11 +400,31 @@ static void test_conn(void)
     puts("conn ok");
 }
 
+static void test_nolisten(void)
+{
+    char h[400], i[200];
+    nolisten_text(NOLISTEN_REFUSED, "GBC.EXE", "x", h, sizeof h, i, sizeof i);
+    CHECK(!strcmp(h, "NOT RECORDED: Tick could not listen to GBC.EXE. A protection program on this PC may have refused it. "
+                     "The screen is still recorded."));
+    CHECK(!strcmp(i, "Record outside the PC (serial tap, network switch), or ask IT for an exception."));
+    nolisten_text(NOLISTEN_SILENT, "GBC.EXE", "x", h, sizeof h, i, sizeof i);
+    CHECK(strstr(h, "listener did not start in GBC.EXE. A protection program") != 0);
+    nolisten_text(NOLISTEN_KIND, "OLD.COM", "A DOS program.", h, sizeof h, i, sizeof i);
+    CHECK(!strstr(h, "protection") && !strcmp(i, "A DOS program."));
+    nolisten_text(NOLISTEN_REFUSED, "GBC.EXE", "x", h, 20, i, 1);
+    CHECK(strlen(h) == 19 && !i[0]);
+    nolisten_text(NOLISTEN_NO, "GBC.EXE", "x", h, sizeof h, i, sizeof i);
+    CHECK(!h[0] && !i[0]);
+    CHECK(!nolisten_due(0, 9999, 0) && nolisten_due(0, 10000, 0) && nolisten_due(0, 50, 1));
+    CHECK(!nolisten_due(1, 60000, 0) && !nolisten_due(1, 50, 1));
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
     test_text();
     test_live();
+    test_nolisten();
     test_diff();
     test_conn();
     test_sent();

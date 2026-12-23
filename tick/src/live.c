@@ -114,3 +114,26 @@ int live_idle(live_acc *a, const char *port, u32 now, u32 quiet_ms, char *line, 
     if (a->dir < 0 || now - a->t < quiet_ms) return 0;
     return flush(a, port, line, cap);
 }
+
+static void add(char *d, u32 cap, const char *s)
+{
+    u32 k = 0;
+    while (k < cap && d[k]) k++;
+    if (k >= cap) return;
+    puts_(d, cap, &k, s);
+    d[k] = 0;
+}
+
+void nolisten_text(int how, const char *name, const char *why, char *head, u32 hcap, char *hint, u32 icap)
+{
+    head[0] = hint[0] = 0;
+    if (how == NOLISTEN_NO) return;
+    add(head, hcap, how == NOLISTEN_SILENT ? "NOT RECORDED: Tick's listener did not start in " : "NOT RECORDED: Tick could not listen to ");
+    add(head, hcap, name);
+    add(head, hcap, ". ");
+    if (how != NOLISTEN_KIND) add(head, hcap, "A protection program on this PC may have refused it. ");
+    add(head, hcap, "The screen is still recorded.");
+    add(hint, icap, how == NOLISTEN_KIND ? why : "Record outside the PC (serial tap, network switch), or ask IT for an exception.");
+}
+
+int nolisten_due(int reported, u32 age, int ended) { return !reported && (ended || age >= NOLISTEN_WAIT); }

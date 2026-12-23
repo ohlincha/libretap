@@ -18,5 +18,13 @@ void live_init(live_acc *a);
 int live_add(live_acc *a, const char *port, int out_dir, const u8 *p, u32 n, u32 now, char *line, u32 cap);
 /* a line from bytes gathered and quiet for quiet_ms; 1 if written */
 int live_idle(live_acc *a, const char *port, u32 now, u32 quiet_ms, char *line, u32 cap);
+/* ---- listening did not work ---- */
+#define NOLISTEN_WAIT 10000     /* ms the hook has to report after the program's start */
+enum { NOLISTEN_NO, NOLISTEN_REFUSED, NOLISTEN_SILENT, NOLISTEN_KIND };
+                                /* the listener could not be loaded; loaded but never reported; not a program for Tick */
+/* what the window says for the rest of the recording (red) and what to do about it; why: the reason, for _KIND */
+void nolisten_text(int how, const char *name, const char *why, char *head, u32 hcap, char *hint, u32 icap);
+/* has a loaded listener failed to report? age: ms since the start; ended: the program has ended */
+int nolisten_due(int reported, u32 age, int ended);
 /* the line for bytes as they are: text if printable ASCII (CR, LF, tab allowed), else short hex */
 void live_format(char *line, u32 cap, const char *port, int out_dir, const u8 *p, u32 kept, u32 total);

@@ -20,6 +20,7 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
 int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
 { (void)pid; (void)name; copy_str(err, "TickEyes records the screen only.", errcap); return 0; }
 int listener_running(void) { return 0; }
+int listener_failed(char *head, u32 hcap, char *hint, u32 icap) { (void)hcap; (void)icap; head[0] = hint[0] = 0; return 0; }
 int listener_extract(int id, const char *name, char *path) { (void)id; (void)name; path[0] = 0; return 0; }
 int listener_extract_to(int id, const char *name, const char *dir, char *path) { (void)id; (void)name; (void)dir; path[0] = 0; return 0; }
 void listener_port_hint(const char *port) { (void)port; }
@@ -47,6 +48,10 @@ static ring_hdr *ring;
 static volatile int stop_reader, running;
 static char prog_name[MAX_PATH], prog_path[MAX_PATH];
 static DWORD target_pid;
+static int hook_seen;                            /* the hook in the program has reported */
+static DWORD listen_t0;                          /* when it was put there */
+static int fail_how, fail_next;                  /* NOLISTEN_*: listening failed in this recording; what a failure now means */
+static char fail_name[MAX_PATH], fail_why[300];
 static char status_text[200];
 static u32 last_drops, bytes_in, bytes_out;
 static char ports_seen[128];
@@ -83,7 +88,12 @@ static void set_status(void)
 {
     sbuf b;
     sb_init(&b, 200);
-    if (running) {
+    if (fail_how) {
+        sb_str(&b, "Not listening to ");
+        sb_str(&b, fail_name);
+        sb_str(&b, ": ");
+        sb_str(&b, fail_why);
+    } else if (running) {
         if (ports_seen[0]) {
             sb_str(&b, prog_name);
             sb_str(&b, " uses ");
@@ -115,6 +125,59 @@ static void set_status(void)
     }   /* nothing listened to yet: tick.c shows what the finder is doing */
     copy_str(status_text, b.p ? b.p : "", sizeof status_text);
     sb_free(&b);
+}
+
+/* ---------------- listening did not work ----------------
+ * The window says so for the rest of the recording (tick.c view_fill) and the session gets one "error". */
+static void set_failed(int how, const char *name, const char *why)
+{
+    char head[400], hint[300];
+    int same;
+    lock();
+    same = fail_how == how && !lstrcmpA(fail_name, name) && !lstrcmpA(fail_why, why);
+    fail_how = how;
+    copy_str(fail_name, name, sizeof fail_name);
+    copy_str(fail_why, why, sizeof fail_why);
+    if (!same && session_active()) {        /* the finder tries again and again: told once */
+        sbuf b;
+        sb_init(&b, 600);
+        nolisten_text(how, fail_name, fail_why, head, sizeof head, hint, sizeof hint);
+        ansi_to_utf8(&b, head);
+        sb_str(&b, " Reason: ");
+        ansi_to_utf8(&b, fail_why);
+        ev_status("error", b.p ? b.p : head);
+        sb_free(&b);
+    }
+    set_status();
+    unlock();
+    PostMessageA(g_hwnd, WM_TICK_LISTENER, 0, 0);
+}
+
+int listener_failed(char *head, u32 hcap, char *hint, u32 icap)
+{
+    int how;
+    head[0] = hint[0] = 0;
+    if (!fail_how) return 0;
+    lock();
+    how = fail_how;
+    nolisten_text(how, fail_name, fail_why, head, hcap, hint, icap);
+    unlock();
+    return how;
+}
+
+/* reader(), locked: has the hook reported? A late one takes the message back. */
+static void check_reported(int ended)
+{
+    if (!hook_seen && ring && ring->hooked) hook_seen = 1;
+    if (hook_seen) {
+        if (fail_how == NOLISTEN_SILENT) {
+            fail_how = 0;
+            if (session_active()) ev_status("status", "The listener has started late; what the program sent before is missing.");
+            PostMessageA(g_hwnd, WM_TICK_LISTENER, 0, 0);
+        }
+    } else if (!fail_how && session_active() && nolisten_due(0, GetTickCount() - listen_t0, ended))
+        set_failed(NOLISTEN_SILENT, prog_name, ended ? "the program ended before the listener reported."
+                                                     : "the listener has not reported from the program.");
 }
 
 /* ---------------- records -> events ---------------- */
@@ -579,6 +642,7 @@ static int drain(u32 most)
         }
         held = 0;
         if ((n = ring_get(ring, recbuf, RING_MAXREC + 256)) == 0) break;
+        hook_seen = 1;
         sum += n;
         if (n >= sizeof(ring_rec) && session_active() && r->dlen <= n - sizeof(ring_rec)) {
             if (k == 1 && r->type == REC_NET_SEND && r->dlen >= sizeof(tick_net)) book_send(r, outcome);
@@ -624,6 +688,7 @@ static DWORD WINAPI reader(LPVOID arg)
             if (!unfinished_since) unfinished_since = GetTickCount();
             else if (GetTickCount() - unfinished_since > 2000) { ring_skip(ring); unfinished_since = 0; }
         } else unfinished_since = 0;
+        if (!stop_reader) check_reported(w == WAIT_OBJECT_0);
         if (w == WAIT_OBJECT_0 || stop_reader) {
             if (w == WAIT_OBJECT_0) {
                 DWORD code = 0;
@@ -661,6 +726,7 @@ void listener_session_changed(void)
 {
     lock();
     if (session_active()) conn_clear();
+    fail_how = 0;                       /* a new recording */
     if (ring) ring->active = session_active() ? 1 : 0;
     set_status();
     unlock();
@@ -909,6 +975,7 @@ static int make_ring(DWORD pid, int mode)
             memset(ring->dev_name, 0, sizeof ring->dev_name);
         }
     } else ring_init_version(ring, size, old == 1 ? 1 : RING_VERSION);
+    hook_seen = old != 0;               /* an earlier Tick's hook is in the program already */
     ring->tick_pid = GetCurrentProcessId();
     ring->target_pid = pid;
     target_pid = pid;
@@ -948,6 +1015,8 @@ static void start_reader(void)
     if (hthread_reader) CloseHandle(hthread_reader);   /* the previous program's reader, ended */
     stop_reader = 0;
     running = 1;
+    fail_how = 0;
+    listen_t0 = GetTickCount();
     set_status();
     hthread_reader = CreateThread(0, 0, reader, 0, 0, &id);
     PostMessageA(g_hwnd, WM_TICK_LISTENER, 0, 0);
@@ -1034,7 +1103,7 @@ static int is_tick(const char *path)
     return 0;
 }
 
-int launch_program(const char *exe, const char *args, const char *workdir, char *err, u32 errcap)
+static int start_listening(const char *exe, const char *args, const char *workdir, char *err, u32 errcap)
 {
     char dll[MAX_PATH], dir[MAX_PATH];
     sbuf cmd;
@@ -1046,15 +1115,17 @@ int launch_program(const char *exe, const char *args, const char *workdir, char 
     int k, x64;
     u32 machine = exe_machine(exe);
 
-    if (running) { copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
-    if (is_tick(exe)) { copy_str(err, "That is Tick itself.", errcap); return 0; }
+    if (running) { fail_next = NOLISTEN_NO; copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
+    if (is_tick(exe)) { fail_next = NOLISTEN_NO; copy_str(err, "That is Tick itself.", errcap); return 0; }
     port_hint[0] = 0;                   /* started by Tick: the hook sees the port being opened */
     x64 = machine == 0x8664;
     if (x64 && wow64(GetCurrentProcess()) != 1) {
+        fail_next = NOLISTEN_KIND;
         copy_str(err, "This is a 64-bit program, but this Windows is not 64-bit.", errcap);
         return 0;
     }
     if (machine != 0x14c && !x64) {
+        fail_next = NOLISTEN_KIND;
         copy_str(err, "This is not a Windows program Tick can listen to (DOS, 16-bit or another processor?). "
                  "Start it normally; Tick still records the screen.", errcap);
         return 0;
@@ -1167,16 +1238,16 @@ started:
     return 1;
 }
 
-int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
+static int join_listening(DWORD pid, const char *name, char *err, u32 errcap)
 {
     CREMOTETHREAD crt = (CREMOTETHREAD)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateRemoteThread");
     char dll[MAX_PATH];
     u8 stub[512], *local9x;
     u32 remote, n;
     HANDLE t;
-    if (g_win9x || !crt) { copy_str(err, "Listening to a running program needs Windows NT, 2000 or later.", errcap); return 0; }
-    if (running) { copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
-    if (pid == GetCurrentProcessId() || is_tick(name)) { copy_str(err, "That is Tick itself.", errcap); return 0; }
+    if (g_win9x || !crt) { fail_next = NOLISTEN_KIND; copy_str(err, "Listening to a running program needs Windows NT, 2000 or later.", errcap); return 0; }
+    if (running) { fail_next = NOLISTEN_NO; copy_str(err, "Tick is already listening to a program.", errcap); return 0; }
+    if (pid == GetCurrentProcessId() || is_tick(name)) { fail_next = NOLISTEN_NO; copy_str(err, "That is Tick itself.", errcap); return 0; }
     lock();
     cleanup();
     copy_str(prog_name, name, MAX_PATH);
@@ -1232,6 +1303,31 @@ attached:
     unlock();
     start_reader();
     return 1;
+}
+
+int launch_program(const char *exe, const char *args, const char *workdir, char *err, u32 errcap)
+{
+    char name[MAX_PATH];
+    fail_next = NOLISTEN_REFUSED;
+    if (start_listening(exe, args, workdir, err, errcap)) return 1;
+    base_name(name, exe);
+    if (fail_next) set_failed(fail_next, name, err);
+    return 0;
+}
+
+int attach_process(DWORD pid, const char *name, char *err, u32 errcap)
+{
+    HANDLE h;
+    int gone;
+    fail_next = NOLISTEN_REFUSED;
+    if (join_listening(pid, name, err, errcap)) return 1;
+    if (!fail_next) return 0;
+    h = OpenProcess(SYNCHRONIZE, FALSE, pid);       /* the program ended meanwhile: nobody refused anything */
+    gone = h ? WaitForSingleObject(h, 0) == WAIT_OBJECT_0 : GetLastError() == ERROR_INVALID_PARAMETER;
+    if (h) CloseHandle(h);
+    if (gone) copy_str(err, "The program has ended.", errcap);
+    else set_failed(fail_next, name, err);
+    return 0;
 }
 
 DWORD listener_pid(void) { return running ? target_pid : 0; }

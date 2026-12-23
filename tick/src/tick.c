@@ -157,7 +157,9 @@ static void status_line3(sbuf *b, int rec)
     sb_str(b, "TickEyes records the screen only.");
 #else
     const char *fs = finder_status();
+    char h1[2], h2[2];
     if (findout_running()) sb_str(b, findout_status());
+    else if (rec && listener_failed(h1, sizeof h1, h2, sizeof h2)) sb_str(b, listener_status());
     else if (listener_running()) {                  /* what is recorded: the live view below */
         if (fs[0]) sb_str(b, fs);
         else { sb_str(b, "Listening to "); sb_str(b, listener_program()); sb_putc(b, '.'); }
@@ -177,6 +179,12 @@ static void status_line3(sbuf *b, int rec)
         sb_str(b, "Press Record. Tick finds the program that uses the instrument and listens to it.");
     else sb_str(b, "Nothing ticked: Tick records the screen only.");
 #endif
+}
+
+/* the folder's name stays readable when the path is shortened in the middle: not with a separator at its end */
+static void sb_chop_sep(sbuf *b)
+{
+    if (b->p && b->len && b->p[b->len - 1] == '\\') b->p[--b->len] = 0;
 }
 
 static void update_status(void)
@@ -206,8 +214,8 @@ static void update_status(void)
     if (lstrcmpA(ln, b.p)) SetWindowTextA(h_stat1, b.p);
 
     sb_reset(&b);
-    if (rec) { sb_str(&b, "Folder: "); sb_str(&b, session_dir()); }
-    else if (session_dir()[0]) { sb_str(&b, "Last session: "); sb_str(&b, session_dir()); }
+    if (rec) { sb_str(&b, "Folder: "); sb_str(&b, session_dir()); sb_chop_sep(&b); }
+    else if (session_dir()[0]) { sb_str(&b, "Last session: "); sb_str(&b, session_dir()); sb_chop_sep(&b); }
     else if (g_cfg.dir[0]) { sb_str(&b, "Recordings go to: "); sb_str(&b, g_cfg.dir); }
     else { sb_str(&b, "Recordings go to: "); sb_str(&b, g_exe_dir); sb_str(&b, "TickSessions"); }
     GetWindowTextA(h_stat2, ln, sizeof ln);
@@ -494,7 +502,8 @@ static void create_controls(void)
     h_notelabel = mk("STATIC", "Note for the next mark (Enter = Mark):", SS_LEFT, 10, 148 + k, 380, 16, -1, f_text);
     h_note = mk("EDIT", "", ES_AUTOHSCROLL | WS_TABSTOP, 10, 165 + k, 380, 22, IDC_NOTE, f_text);
     h_stat1 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 194 + k, 380, 16, IDC_STAT1, f_text);
-    h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
+    /* a path is one long word: wrapped, only "Folder:" would be left in the line */
+    h_stat2 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX | SS_PATHELLIPSIS, 10, 211 + k, 380, 16, IDC_STAT2, f_text);
     h_stat3 = mk("STATIC", "", SS_LEFT | SS_NOPREFIX, 10, 228 + k, 380, 60, IDC_STAT3, f_text);
     h_settings = mk("BUTTON", "Settings...", BS_PUSHBUTTON | WS_TABSTOP, 290, 230 + STAT3_H + k + PORTS_H, 100, 26, IDC_ADV, f_text);
 #ifndef TICK_SCREEN_ONLY
@@ -512,8 +521,8 @@ static void create_controls(void)
 #define ROWS 6
 
 typedef struct {
-    char head[200], hint[200];
-    int red, n;
+    char head[400], hint[300];
+    int red, wrap, n;       /* wrap: head over several lines, all in red, no table */
     char cell[ROWS][5][70];
 } live_view;
 
@@ -543,6 +552,10 @@ static void view_fill(live_view *v)
     int peers, i, n, np, all, run = listener_running(), rec = session_active(), before = 0;
     DWORD now;
     memset(v, 0, sizeof *v);
+    if (rec && listener_failed(v->head, sizeof v->head, v->hint, sizeof v->hint)) {
+        v->red = v->wrap = 1;
+        return;
+    }
     if (prog[0]) {
         all = listener_conns(c, ROWS, &total, peer, sizeof peer, &peers);
         now = GetTickCount();
@@ -632,10 +645,18 @@ static void paint_ports(HDC dc)
     SetBkMode(m, TRANSPARENT);
     SetTextColor(m, GetSysColor(COLOR_BTNTEXT));
     of = SelectObject(m, f_bold);
-    cell(m, shown.head, 0, cx[5], 0, 18, DT_LEFT);
-    if (!shown.red) SelectObject(m, f_text);
-    if (shown.red) SetTextColor(m, RGB(200, 0, 0));
-    cell(m, shown.hint, 0, cx[5], 18, 17, DT_LEFT);
+    if (shown.wrap) {
+        int bottom = t.bottom;
+        SetTextColor(m, RGB(200, 0, 0));
+        t.top += DrawTextA(m, shown.head, -1, &t, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX) + SC(6);
+        t.bottom = bottom;
+        DrawTextA(m, shown.hint, -1, &t, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+    } else {
+        cell(m, shown.head, 0, cx[5], 0, 18, DT_LEFT);
+        if (!shown.red) SelectObject(m, f_text);
+        if (shown.red) SetTextColor(m, RGB(200, 0, 0));
+        cell(m, shown.hint, 0, cx[5], 18, 17, DT_LEFT);
+    }
     SelectObject(m, f_text);
     if (shown.n) {
         SetTextColor(m, GetSysColor(COLOR_GRAYTEXT));

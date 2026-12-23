@@ -490,15 +490,14 @@ static void choose_running(DWORD pid, const char *exe)
     sb_str(&b, sc ? " from its shortcut." : ".");
     sb_str(&b, "\n");
     sb_str(&b, exe);
-    if (!g_win9x) sb_str(&b, "\n\nYes: restart.\nNo: record without restarting.");
+    if (!g_win9x) sb_str(&b, "\n\nYes: restart.\nNo: listen to it as it runs (some data may be missed).");
     /* No (listen without restarting) is the default: Enter never closes a running vendor program */
     r = MessageBoxA(g_hwnd, b.p, "Tick", (g_win9x ? MB_OKCANCEL | MB_DEFBUTTON2 : MB_YESNOCANCEL | MB_DEFBUTTON2) | MB_ICONQUESTION);
     sb_free(&b);
     if (r == IDNO) {
         char err[300];
         if (tick_start_recording() && !attach_process(pid, base_of(exe), err, sizeof err)) {
-            ev_status("error", err);                /* also in the recording: the box may not be seen */
-            MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
+            MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);     /* the recording has it too (launch.c) */
         }
         return;
     }

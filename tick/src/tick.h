@@ -27,6 +27,9 @@ void capture_stop(void);
 int launch_program(const char *exe, const char *args, const char *workdir, char *err, u32 errcap);   /* workdir NULL: the program's folder */
 int attach_process(DWORD pid, const char *name, char *err, u32 errcap);
 int listener_running(void);
+/* NOLISTEN_* (live.h) when this recording has no listener although a program was to be listened to: head and hint
+ * are what the window says; 0: all is well (or no program chosen) */
+int listener_failed(char *head, u32 hcap, char *hint, u32 icap);
 void listener_session_changed(void);    /* recording started/stopped */
 void listener_pause(void);              /* before Stop: the hooks stop recording, the rest is taken over */
 void listener_detach_all(void);         /* Tick is closing */

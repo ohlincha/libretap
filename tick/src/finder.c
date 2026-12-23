@@ -750,8 +750,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 sb_str(&b, "Could not listen to "); sb_str(&b, name);
                 sb_str(&b, " (process "); sb_u32(&b, pid); sb_str(&b, "): ");
                 sb_str(&b, err);
-                                set_status(g, b.p ? b.p : "");
-                ev_status("error", b.p ? b.p : "");
+                set_status(g, b.p ? b.p : "");      /* the recording has the reason, once (launch.c) */
             }
             sb_free(&b);
         }
