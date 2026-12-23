@@ -634,7 +634,18 @@ static volatile LONG nst;                /* entries in st[] (never less than the
 /* Winsock calls Tick records in its wrappers: the system calls they make are not recorded again */
 static DWORD ws_depth = TLS_OUT_OF_INDEXES;
 static int ws_quiet(void) { return ws_depth == TLS_OUT_OF_INDEXES || TlsGetValue(ws_depth) != 0; }
-static void ws_add(int d) { if (ws_depth != TLS_OUT_OF_INDEXES) TlsSetValue(ws_depth, (LPVOID)((UINT_PTR)TlsGetValue(ws_depth) + (UINT_PTR)(INT_PTR)d)); }
+static void ws_add(int d)
+{
+    DWORD err = GetLastError();         /* TlsGetValue clears it, and it is the program's Winsock error */
+    if (ws_depth != TLS_OUT_OF_INDEXES) TlsSetValue(ws_depth, (LPVOID)((UINT_PTR)TlsGetValue(ws_depth) + (UINT_PTR)(INT_PTR)d));
+    SetLastError(err);
+}
+/* read memory the program may free at any moment: Windows copies it, so a page that has gone is an error, not a crash */
+static int peek(const void *p, void *to, u32 n)
+{
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), p, to, n, &got) && got == n;
+}
 #define WS(r, call) do { ws_add(1); r = call; ws_add(-1); } while (0)
 static int nt_ok;                   /* serial/device/socket calls recorded at the system-call level */
 static struct { volatile SOCKET s; } nonet[16];
@@ -723,10 +734,10 @@ static void net_emit_bufs(u16 type, int e, u32 call, LPWSABUF b, DWORD nb, u32 t
         const u8 *p = (const u8 *)b[k].buf;
         u32 len = b[k].len < total ? b[k].len : total;
         total -= len;
-        if (!p || IsBadReadPtr(p, len)) continue;
+        if (!p) continue;
         while (len) {
             u32 c = len < sizeof tmp - used ? len : (u32)sizeof tmp - used;
-            memcpy(tmp + used, p, c);
+            if (!peek(p, tmp + used, c)) { __sync_fetch_and_add(&R->drops, 1); break; }
             used += c; p += c; len -= c;
             if (used == sizeof tmp) { net_emit(type, e, call, used, sent, peer, peerlen, tmp, used); used = 0; }
         }
@@ -905,7 +916,8 @@ static void nov_end(u32 id, const LPWSAOVERLAPPED io, u32 n)
     int i;
     for (i = 0; i < MAXNOV; i++)
         if (nov[i].ov && nov[i].id == id) {
-            if (io) n = IsBadReadPtr(io, 2 * sizeof(ULONG_PTR)) ? 0 : (u32)io->InternalHigh;
+            ULONG_PTR v[2];
+            if (io) n = peek(io, v, sizeof v) ? (u32)v[1] : 0;      /* gone meanwhile: then the entry is too */
             nov_finish(i, id, n);
             return;
         }
@@ -944,15 +956,14 @@ static void nov_check(SOCKET s, int all)
         u32 id = nov[i].id;
         LPWSAOVERLAPPED ov = nov[i].ov;
         LONG stt;
-        u32 n;
+        ULONG_PTR v[2];
         if (!ov || (!all && nov[i].s != s)) continue;
-        if (IsBadReadPtr(ov, 2 * sizeof(ULONG_PTR))) { nov_finish(i, id, 0); continue; }
-        stt = (LONG)ov->Internal;
+        if (!peek(ov, v, sizeof v)) { nov_finish(i, id, 0); continue; }
+        stt = (LONG)v[0];
         if (stt == 0x103) continue;                 /* STATUS_PENDING */
         if (all == 2 && !nov[i].seen) { nov[i].seen = 1; continue; }
-        __sync_synchronize();
-        n = (u32)ov->InternalHigh;
-        nov_finish(i, id, data_status(stt) ? n : 0);
+        if (!peek(ov, v, sizeof v) || (LONG)v[0] != stt) continue;     /* the count is written before the status is seen */
+        nov_finish(i, id, data_status(stt) ? (u32)v[1] : 0);
     }
 }
 
@@ -1001,7 +1012,10 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
     if (nnov && R && R->active) nov_check(s, 0);
     if (cr && nt_ok) return o_WSARecv(s, b, nb, got, fl, ov, cr);     /* recorded at the system call */
     if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
-        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr) id = nov_add(ov, ov, s, b, nb, CALL_WSARECV, 0, 0);
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && !IsBadWritePtr(ov, sizeof *ov)) {
+        ov->Internal = 0x103;           /* as Winsock does itself: what an earlier use left there is not this one's */
+        id = nov_add(ov, ov, s, b, nb, CALL_WSARECV, 0, 0);
+    }
     WS(r, o_WSARecv(s, b, nb, got, fl, ov, cr));
     err = GetLastError();
     if (id) {       /* noted before the call: another thread may see it finish before the call returns */
@@ -1022,7 +1036,10 @@ static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LP
     if (nnov && R && R->active) nov_check(s, 0);
     if (cr && nt_ok) return o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);     /* recorded at the system call */
     if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
-        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr) id = nov_add(ov, ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && !IsBadWritePtr(ov, sizeof *ov)) {
+        ov->Internal = 0x103;           /* as Winsock does itself: what an earlier use left there is not this one's */
+        id = nov_add(ov, ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
+    }
     WS(r, o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr));
     err = GetLastError();
     if (id) {       /* noted before the call: another thread may see it finish before the call returns */
@@ -1053,6 +1070,7 @@ static int WINAPI hk_closesocket(SOCKET s)
     if (e >= 0 && R && R->active) net_emit(REC_NET_CLOSE, e, CALL_CLOSESOCKET, 0, 0, 0, 0, 0, 0);
     WS(r, o_closesocket(s));
     err = GetLastError();
+    if (r != 0) { SetLastError(err); return r; }        /* still open (WSAEWOULDBLOCK) */
     if (e >= 0) sock_free(e, s);
     nov_drop(s);                                        /* receives still pending end with the socket */
     for (i = 0; i < 16; i++) if (nonet[i].s == s) nonet[i].s = 0;
