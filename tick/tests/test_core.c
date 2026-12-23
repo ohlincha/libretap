@@ -500,6 +500,7 @@ static u32 pend_new(void *io, void *h, void *ev, void *ctx, int state)
 /* the listener's table of running reads */
 static void test_pend(void)
 {
+    char snap[8];
     char io[80], h1, h2, ev, ev2, ctx;
     ULONG_PTR was[2] = {0, 16}, v[2] = {0, 16};
     pend_entry c, d;
@@ -512,9 +513,9 @@ static void test_pend(void)
     /* looked at, taken by another, the same block and slot used again: the old copy takes nothing */
     a = pend_new(io, &h1, &ev, io, PEND_RUN);
     i = pend_index(a);
-    CHECK(i >= 0 && pend_look(i, &c) && pend_claim(i, &c) && !pend_claim(i, &c) && !npend);
-    for (b = 0; b < MAXPEND; b++) { a = pend_new(io, &h1, &ev, io, PEND_RUN); if (pend_index(a) == i) break; pend_look(pend_index(a), &d); pend_claim(pend_index(a), &d); }
-    CHECK(pend_index(a) == i && pend[i].io == c.io && !pend_claim(i, &c) && npend == 1);
+    CHECK(i >= 0 && pend_look(i, &c) && pend_begin(i, c.id, 0) == 1 && pend_begin(i, c.id, 0) == -1 && !pend_end(i) && !pend_begin(i, c.id, 0) && !npend);
+    for (b = 0; b < MAXPEND; b++) { a = pend_new(io, &h1, &ev, io, PEND_RUN); if (pend_index(a) == i) break; pend_look(pend_index(a), &d); pend_end(pend_index(a)); }
+    CHECK(pend_index(a) == i && pend[i].io == c.io && !pend_begin(i, c.id, 0) && npend == 1);
     CHECK(pend[i].ctx == io && pend_of(&ev, 0) == a && pend_of(0, io) == a && !pend_of(&ev2, 0));
     /* closed: only what was started before */
     b = pend_new(io + 1, &h1, 0, 0, PEND_RUN);
@@ -531,6 +532,34 @@ static void test_pend(void)
     pend[pend_index(a)].state = PEND_RUN; CHECK(pend_of(&ev2, 0) == a);
     pend_event_shared(&ev2); CHECK(!pend_of(&ev2, 0));
     pend_forget(&h1, pend_ids);
+    /* a third one with the same event, after the second and after a use Tick does not follow; alone again once all are over */
+    for (b = 0; b < 4; b++) { CHECK(pend_new(io + b, &h1, &ev, 0, PEND_RUN)); CHECK(b ? !pend_of(&ev, 0) : pend_of(&ev, 0) != 0); }
+    pend_end(pend_index(pend_of(0, io + 1))); CHECK(!pend_of(&ev, 0));
+    CHECK(pend_new(io + 1, &h1, &ev, 0, PEND_RUN) && !pend_of(&ev, 0));
+    pend_forget(&h1, pend_ids);
+    a = pend_new(io, &h1, &ev, 0, PEND_RUN); CHECK(pend_of(&ev, 0) == a);
+    pend_event_shared(&ev); CHECK(pend_new(io + 1, &h1, &ev, 0, PEND_RUN) && !pend_of(&ev, 0));
+    pend_forget(&h1, pend_ids); CHECK(!npend);
+    /* an entry being copied is still found; closing the handle leaves it to its thread, which learns that it is late */
+    a = pend_new(io, &h1, &ev, 0, PEND_RUN); i = pend_index(a);
+    CHECK(pend_begin(i, a, 0) == 1 && pend_of(&ev, 0) == a && pend_of(0, io) == a && pend_begin(i, a, 1) == -1);
+    pend_forget(&h1, pend_ids); CHECK(npend == 1 && pend[i].late && !pend_of(&ev, 0));
+    b = pend_new(io, &h1, &ev, 0, PEND_RUN); CHECK(pend_of(&ev, 0) == b && pend_of(0, io) == b);
+    pend_end(i); CHECK(npend == 1 && pend_index(b) >= 0);
+    pend_forget(&h1, pend_ids); CHECK(!npend);
+    /* told before its call returned: the copy waits for the thread in the call, nobody else takes the entry */
+    a = pend_new(io, &h1, 0, &ctx, PEND_CALL); i = pend_index(a);
+    CHECK(pend_of(0, io) == a && pend_begin(i, a, 0) == 1 && pend_keep(i, snap, 5) == 1 && pend[i].told && !pend[i].busy);
+    CHECK(!pend_begin(i, a, 0) && !pend_of(0, io));
+    pend_forget(&h1, pend_ids); CHECK(npend == 1);
+    CHECK(pend_run(i) && pend[i].busy && pend[i].snap_n == 5 && pend_end(i) == (void *)snap && !npend);
+    a = pend_new(io, &h1, 0, &ctx, PEND_CALL); i = pend_index(a);          /* or it finished at once */
+    CHECK(pend_begin(i, a, 0) == 1 && pend_keep(i, snap, 5) && pend_begin(i, a, 1) == 1 && pend[i].told && pend_end(i) == (void *)snap);
+    a = pend_new(io, &h1, 0, &ctx, PEND_CALL); i = pend_index(a);          /* the call returned while it was being copied */
+    CHECK(pend_begin(i, a, 0) == 1 && !pend_run(i) && !pend_keep(i, snap, 5) && pend[i].busy && pend_end(i) == (void *)snap);
+    a = pend_new(io, &h1, 0, &ctx, PEND_CALL); i = pend_index(a);          /* the thread in the call did not wait longer */
+    CHECK(pend_begin(i, a, 0) == 1); pend[i].late = 1;
+    CHECK(!pend_keep(i, 0, 5) && !pend[i].snap_n && !pend_end(i) && !npend);
     /* one context for two blocks, also when the first has ended */
     a = pend_new(io, &h1, 0, &ctx, PEND_RUN); CHECK(pend[pend_index(a)].ctx == &ctx);
     pend_forget(&h1, pend_ids);

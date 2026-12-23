@@ -188,7 +188,8 @@ static int usb(void)
 /* ---- a program that calls ntdll itself ----
  * NREADS reads of 16 bytes from a "device" (a pipe behind a name of its own), each waited for by event, then as many
  * through a completion port.  The status block is never cleared, so every read ends as the one before; the buffer is wiped
- * after each. */
+ * after each.  Then the same number of each with a buffer of its own for every read, which a second thread, the one that is
+ * told of the end, wipes and frees at once; every other read finds its bytes waiting, so that it ends inside its call. */
 #define NREADS 100
 typedef struct { USHORT len, max; WCHAR *s; } nt_str;
 typedef struct { ULONG len; HANDLE root; nt_str *name; ULONG attr; PVOID sd, qos; } nt_oa;
@@ -197,6 +198,48 @@ typedef LONG (NTAPI *NTLINK)(HANDLE *, ACCESS_MASK, nt_oa *, nt_str *);
 typedef LONG (NTAPI *NTREAD)(HANDLE, HANDLE, PVOID, PVOID, nt_iosb *, PVOID, ULONG, PLARGE_INTEGER, PULONG);
 
 static void nt_name(nt_str *u, WCHAR *s) { u->s = s; u->len = (USHORT)(lstrlenW(s) * 2); u->max = (USHORT)(u->len + 2); }
+
+static struct { HANDLE ev, cp, done; nt_iosb io; char *buf, msg[24]; int ok; } fr;
+
+static DWORD WINAPI freer(LPVOID arg)
+{
+    int i;
+    (void)arg;
+    for (i = 0; i < NREADS; i++) {
+        OVERLAPPED *o = 0;
+        ULONG_PTR key;
+        DWORD n;
+        if (fr.cp ? !GetQueuedCompletionStatus(fr.cp, &n, &key, &o, 5000) : WaitForSingleObject(fr.ev, 5000) != 0) break;
+        if (fr.io.n == 16 && !memcmp(fr.buf, fr.msg, 16)) fr.ok++;
+        memset(fr.buf, '#', 16);
+        VirtualFree(fr.buf, 0, MEM_RELEASE);
+        SetEvent(fr.done);
+    }
+    return 0;
+}
+
+/* returns how many reads were right for the program itself */
+static int reads_freed(NTREAD rd, HANDLE h, HANDLE srv, HANDLE cp, HANDLE ev, int first)
+{
+    HANDLE th;
+    DWORD n;
+    int i;
+    memset(&fr, 0, sizeof fr);
+    fr.ev = ev; fr.cp = cp; fr.done = CreateEventA(0, FALSE, FALSE, 0);
+    th = CreateThread(0, 0, freer, 0, 0, 0);
+    for (i = 0; i < NREADS; i++) {
+        char *b = fr.buf = VirtualAlloc(0, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        sprintf(fr.msg, "free read %06d", first + i);
+        if (i & 1) WriteFile(srv, fr.msg, 16, &n, 0);
+        rd(h, cp ? 0 : ev, 0, cp ? b : 0, &fr.io, b, 16, 0, 0);
+        if (!(i & 1)) WriteFile(srv, fr.msg, 16, &n, 0);
+        if (WaitForSingleObject(fr.done, 6000)) break;
+    }
+    WaitForSingleObject(th, 6000);
+    CloseHandle(th);
+    CloseHandle(fr.done);
+    return fr.ok;
+}
 
 static int reads(void)
 {
@@ -208,7 +251,7 @@ static int reads(void)
     nt_str a, b;
     nt_oa oa;
     char buf[16], msg[24], m[120];
-    int port, i, ok = 0, same = 0;
+    int port, i, ok = 0, same = 0, freed = 0;
     LONG st;
     nt_name(&a, ln); nt_name(&b, to);
     memset(&oa, 0, sizeof oa);
@@ -237,6 +280,7 @@ static int reads(void)
             memset(buf, '#', sizeof buf);
             if (i % 10 == 9) Sleep(5);
         }
+        freed += reads_freed(rd, h, srv, cp, ev, port * NREADS);
         CloseHandle(h);
         CloseHandle(srv);
         if (cp) CloseHandle(cp);
@@ -244,7 +288,9 @@ static int reads(void)
     CloseHandle(link);
     sprintf(m, "reads: %d of %d right, %d pending with the old outcome in place", ok, 2 * NREADS, same);
     logline(m);
-    return ok != 2 * NREADS;
+    sprintf(m, "reads: %d of %d right with the buffer freed at once", freed, 2 * NREADS);
+    logline(m);
+    return ok != 2 * NREADS || freed != 2 * NREADS;
 }
 
 int main(int argc, char **argv)

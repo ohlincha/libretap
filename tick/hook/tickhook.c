@@ -104,6 +104,81 @@ static void emit(u16 type, HANDLE h, const char *port, u32 a, u32 b, u32 c,
     }
 }
 
+/* ---- the program's memory ----
+ * Another thread of the program may free or reuse a buffer, an OVERLAPPED, a status block as soon as the program can know
+ * that the operation has ended.  Everything read from then on goes through safe_copy: Windows copies it into Tick's
+ * memory, and a page that has gone is an error, not a crash (IsBadReadPtr and then reading would be a race).  Only the copy
+ * is recorded.  ReadProcessMemory is not hooked; no lock of Tick's may be held here. */
+static int safe_copy(void *dst, const void *src, u32 n)
+{
+    SIZE_T got = 0;
+    DWORD err = GetLastError();
+    int ok = ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
+    SetLastError(err);
+    return ok;
+}
+
+static void lost(void) { __sync_fetch_and_add(&R->drops, 1); }
+
+/* room for the copies: no heap (its lock may be held by the program), no big frames on the program's stacks.  Held for
+ * microseconds; a thread that finds none waits at most some 10 ms, then the bytes are lost and counted */
+#define NSNAP 4
+static u8 snap_mem[NSNAP][RING_MAXREC];
+static volatile LONG snap_used[NSNAP];
+
+static u8 *snap_get(void)
+{
+    int i, k;
+    for (k = 0; k < 30; k++) {
+        for (i = 0; i < NSNAP; i++) if (!__sync_lock_test_and_set(&snap_used[i], 1)) return snap_mem[i];
+        Sleep(k < 20 ? 0 : 1);
+    }
+    return 0;
+}
+
+static void snap_put(void *s)
+{
+    if (s) __sync_lock_release(&snap_used[((u8 *)s - snap_mem[0]) / RING_MAXREC]);
+}
+
+/* n bytes of the program's into dst; returns how many there are now: n, or 0 and counted as lost */
+static u32 grab(u8 *dst, const void *src, u32 n)
+{
+    if (!n) return 0;
+    if (dst && safe_copy(dst, src, n)) return n;
+    lost();
+    return 0;
+}
+
+/* a record of n bytes of the program's (long ones: several records).  late: set when the program has gone on and may have
+ * used the buffer for something else */
+static void emit_copy(u16 type, HANDLE h, const char *port, u32 a, u32 b, u32 c, const void *src, u32 n,
+                      const volatile int *late)
+{
+    u8 *t;
+    if (!R || !R->active || !n) return;
+    t = snap_get();
+    while (t && n) {
+        u32 k = n < RING_MAXREC ? n : RING_MAXREC;
+        int ok = safe_copy(t, src, k);
+        __sync_synchronize();
+        if (!ok || (late && *late)) break;
+        emit(type, h, port, a, b, c, t, k, 0, 0);
+        src = (const u8 *)src + k;
+        n -= k;
+    }
+    if (n) lost();                      /* missing and counted, never wrong bytes */
+    snap_put(t);
+}
+
+/* ---- is it finished? ----
+ * An OVERLAPPED or I/O status block belongs to the program: Tick only reads it, never marks it.  Before the call it may
+ * still hold the outcome of an earlier use, so what was there (was) is kept in Tick's own table, and only another
+ * outcome than that counts (io_over, pend.h), unless the program is told of the end.  Winsock and kernel32 write STATUS_PENDING themselves before they ask the system. */
+static void io_snap(const void *io, ULONG_PTR was[2])
+{
+    if (!io || !safe_copy(was, io, 2 * sizeof *was)) { was[0] = IO_PENDING; was[1] = 0; }
+}
 static void emit_text(u16 type, const char *s)
 {
     emit(type, 0, 0, 0, 0, 0, s, (u32)strlen(s), 0, 0);
@@ -277,7 +352,7 @@ static int parse_com(const char *n, char *port)
 /* ---------------- pending overlapped reads ---------------- */
 
 #define MAXOV 32
-static struct { OVERLAPPED *volatile ov; HANDLE h; void *buf; u32 req, id; char port[8]; } ovt[MAXOV];
+static struct { OVERLAPPED *volatile ov; HANDLE h; void *buf; u32 req, id; char port[8]; volatile int busy, late; } ovt[MAXOV];
 static u32 ovt_ids;                     /* the same OVERLAPPED comes back: id says which use of it */
 
 static void ov_add(OVERLAPPED *ov, HANDLE h, void *buf, u32 req, const char *port)
@@ -285,7 +360,8 @@ static void ov_add(OVERLAPPED *ov, HANDLE h, void *buf, u32 req, const char *por
     int i, j;
     lock();
     for (i = 0; i < MAXOV; i++)
-        if (!ovt[i].ov || ovt[i].ov == ov) {
+        if (!ovt[i].ov || (ovt[i].ov == ov && !ovt[i].busy)) {
+            ovt[i].late = 0;
             ovt[i].h = h; ovt[i].buf = buf; ovt[i].req = req;
             for (j = 0; j < 8; j++) ovt[i].port[j] = port[j];
             while (!(ovt[i].id = ++ovt_ids)) ;
@@ -301,30 +377,51 @@ static u32 ov_id(const OVERLAPPED *ov)
     int i;
     u32 id = 0;
     lock();
-    for (i = 0; i < MAXOV; i++) if (ov && ovt[i].ov == ov) { id = ovt[i].id; break; }
+    for (i = 0; i < MAXOV; i++) if (ov && ovt[i].ov == ov && !ovt[i].late) { id = ovt[i].id; break; }
     unlock();
     return id;
+}
+
+/* the poller waits for nobody: it does not go back to the program */
+static DWORD poller_tid;
+static int on_poller(void) { return GetCurrentThreadId() == poller_tid; }
+
+/* another thread is copying the bytes of the same operation (*busy, while *is == id): wait for it, because the program uses
+ * the buffer again as soon as this thread returns: microseconds, at most some 10 ms.  Is it still not ready then, it is
+ * told that its copy cannot be trusted */
+static void copy_wait(const volatile u32 *is, u32 id, const volatile int *busy, volatile int *late)
+{
+    int k;
+    if (on_poller()) return;
+    for (k = 0; k < 30 && *is == id && *busy; k++) Sleep(k < 20 ? 0 : 1);
+    lock();
+    if (*is == id && *busy) *late = 1;
+    unlock();
 }
 
 /* the read 'id' on ov is finished: log it (call 3 = GetOverlappedResult, 4 = noticed later) */
 static void ov_done(OVERLAPPED *ov, u32 id, u32 n, u32 call)
 {
-    int i;
-    void *buf = 0;
-    HANDLE h = 0;
-    u32 req = 0;
+    int i, busy;
+    void *buf;
+    HANDLE h;
+    u32 req;
     char port[8];
     if (!id) return;
     lock();
-    for (i = 0; i < MAXOV; i++)
-        if (ovt[i].ov == ov && ovt[i].id == id) {
-            buf = ovt[i].buf; h = ovt[i].h; req = ovt[i].req;
-            memcpy(port, ovt[i].port, 8);
-            ovt[i].ov = 0;
-            break;
-        }
+    for (i = 0; i < MAXOV && !(ovt[i].ov == ov && ovt[i].id == id); i++) ;
+    if (i == MAXOV) { unlock(); return; }
+    busy = ovt[i].busy;
+    ovt[i].busy = 1;
+    buf = ovt[i].buf; h = ovt[i].h; req = ovt[i].req;
+    memcpy(port, ovt[i].port, 8);
     unlock();
-    if (buf && n && n <= req) emit(REC_READ, h, port, req, 0, call, buf, n, 0, 0);
+    if (busy) { copy_wait(&ovt[i].id, id, &ovt[i].busy, &ovt[i].late); return; }
+    if (buf && n && n <= req) emit_copy(REC_READ, h, port, req, 0, call, buf, n, &ovt[i].late);
+    lock();
+    ovt[i].ov = 0;
+    ovt[i].busy = 0;
+    unlock();
 }
 
 /* which kinds Tick asked to leave out (Advanced) */
@@ -420,13 +517,16 @@ static BOOL WINAPI hk_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVE
     BOOL r;
     DWORD err;
     int com = R && R->active && is_com(h, port);
-    if (com && ov) ov_done(ov, ov_id(ov), ov->Internal != 0x103 ? (u32)ov->InternalHigh : 0, 4);   /* reused ov */
+    ULONG_PTR v[2];
+    if (com && ov) { io_snap(ov, v); ov_done(ov, ov_id(ov), (LONG)v[0] != IO_PENDING ? (u32)v[1] : 0, 4); }   /* reused ov */
     r = o_ReadFile(h, buf, n, got, ov);
     err = GetLastError();
     if (com) {
         if (r) {
-            u32 k = got ? *got : ov ? (u32)ov->InternalHigh : 0;
-            if (k && k <= n) emit(REC_READ, h, port, n, 0, 1, buf, k, 0, 0);
+            DWORD k = 0;
+            if (got ? !safe_copy(&k, got, sizeof k) : ov && !safe_copy(v, ov, sizeof v)) lost();
+            else if (!got && ov) k = (DWORD)v[1];
+            if (k && k <= n) emit_copy(REC_READ, h, port, n, 0, 1, buf, k, 0);
         } else if (ov && err == ERROR_IO_PENDING) ov_add(ov, h, buf, n, port);
     }
     SetLastError(err);
@@ -441,9 +541,10 @@ static BOOL WINAPI hk_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPO
     int com = R && R->active && is_com(h, port);
     r = o_WriteFile(h, buf, n, put, ov);
     err = GetLastError();
-    if (com && n && !IsBadReadPtr(buf, n)) {
-        u32 written = r ? (put ? *put : n) : (ov && err == ERROR_IO_PENDING ? 0xffffffffu : 0);
-        emit(REC_WRITE, h, port, n, written, r ? 2 : 0, buf, n, 0, 0);
+    if (com && n) {
+        DWORD k = n;
+        if (r && put && !safe_copy(&k, put, sizeof k)) k = 0xffffffffu;
+        emit_copy(REC_WRITE, h, port, n, r ? k : ov && err == ERROR_IO_PENDING ? 0xffffffffu : 0, r ? 2 : 0, buf, n, 0);
     }
     SetLastError(err);
     return r;
@@ -471,9 +572,13 @@ static BOOL WINAPI hk_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD nin
     r = o_DeviceIoControl(h, code, in, nin, out, nout, got, ov);
     err = GetLastError();
     if (com) {
-        u32 ni = in && nin <= 4096 && !IsBadReadPtr(in, nin) ? nin : 0;
-        u32 no = r && out && got && *got <= nout && *got <= 4096 ? *got : 0;
-        emit(REC_IOCTL, h, port, code, ni, no, in, ni, out, no);
+        u8 *t = snap_get();
+        DWORD k = 0;
+        u32 ni = grab(t, in, in && nin <= 4096 ? nin : 0), no;
+        if (r && out && got && !safe_copy(&k, got, sizeof k)) { lost(); k = 0; }
+        no = grab(t ? t + 4096 : 0, out, k <= nout && k <= 4096 ? k : 0);
+        emit(REC_IOCTL, h, port, code, ni, no, t, ni, t ? t + 4096 : 0, no);
+        snap_put(t);
     }
     SetLastError(err);
     return r;
@@ -665,20 +770,6 @@ static void ws_add(int d)
     if (ws_depth != TLS_OUT_OF_INDEXES) TlsSetValue(ws_depth, (LPVOID)((UINT_PTR)TlsGetValue(ws_depth) + (UINT_PTR)(INT_PTR)d));
     SetLastError(err);
 }
-/* read memory the program may free at any moment: Windows copies it, so a page that has gone is an error, not a crash */
-static int peek(const void *p, void *to, u32 n)
-{
-    SIZE_T got = 0;
-    return ReadProcessMemory(GetCurrentProcess(), p, to, n, &got) && got == n;
-}
-/* ---- is it finished? ----
- * An OVERLAPPED or I/O status block belongs to the program: Tick only reads it, never marks it.  Before the call it may
- * still hold the outcome of an earlier use, so what was there (was) is kept in Tick's own table, and only another
- * outcome than that counts (io_over, pend.h), unless the program is told of the end.  Winsock and kernel32 write STATUS_PENDING themselves before they ask the system. */
-static void io_snap(const void *io, ULONG_PTR was[2])
-{
-    if (!io || !peek(io, was, 2 * sizeof *was)) { was[0] = IO_PENDING; was[1] = 0; }
-}
 #define WS(r, call) do { ws_add(1); r = call; ws_add(-1); } while (0)
 static int nt_ok;                   /* serial/device/socket calls recorded at the system-call level */
 static struct { volatile SOCKET s; } nonet[16];
@@ -693,7 +784,7 @@ static void copy_addr(u8 *dst, const struct sockaddr *a, int len)
 {
     int n = len < 28 ? len : 28, i;
     for (i = 0; i < 28; i++) dst[i] = 0;
-    if (a && n > 0 && !IsBadReadPtr(a, (UINT_PTR)n)) for (i = 0; i < n; i++) dst[i] = ((const u8 *)a)[i];
+    if (a && n > 0 && !safe_copy(dst, a, (u32)n)) for (i = 0; i < 28; i++) dst[i] = 0;
 }
 
 /* the socket's table entry; tracked on first use if it is a TCP/UDP socket */
@@ -772,16 +863,20 @@ static void net_emit_bufs(u16 type, int e, u32 call, LPWSABUF b, DWORD nb, u32 t
                                  * built without stack probes (a bigger frame can skip the guard page) */
     u32 used = 0, k, at = 0;
     for (k = 0; k < nb && total; k++) {
-        const u8 *p = (const u8 *)b[k].buf;
-        u32 len = b[k].len < total ? b[k].len : total;
+        WSABUF w;
+        const u8 *p;
+        u32 len;
+        if (!safe_copy(&w, &b[k], sizeof w)) { lost(); break; }
+        p = (const u8 *)w.buf;
+        len = w.len < total ? w.len : total;
         total -= len;
         if (!p) continue;
         while (len) {
             u32 c = len < sizeof tmp - used ? len : (u32)sizeof tmp - used;
-            int ok = peek(p, tmp + used, c);
+            int ok = safe_copy(tmp + used, p, c);
             __sync_synchronize();
             if (!ok || (late && *late)) {       /* missing and counted, never wrong bytes */
-                __sync_fetch_and_add(&R->drops, 1);
+                lost();
                 total = 0;
                 break;
             }
@@ -958,7 +1053,7 @@ static void nov_reuse(LPWSAOVERLAPPED ov)
     if (nnov) for (i = 0; i < MAXNOV; i++) {
         nov_snap c;
         if (nov[i].ov != ov || !nov_look(i, &c) || c.ov != ov) continue;
-        if (c.state != NOV_CALL && peek(ov, v, sizeof v) && (LONG)v[0] != IO_PENDING) nov_finish(i, &c, nov_count(&c, v));
+        if (c.state != NOV_CALL && safe_copy(v, ov, sizeof v) && (LONG)v[0] != IO_PENDING) nov_finish(i, &c, nov_count(&c, v));
         lock();
         if (nov_same(i, &c) && !nov[i].busy) {                          /* nobody can say how it ended */
             if (!c.send) __sync_fetch_and_add(&R->drops, 1);
@@ -1009,21 +1104,17 @@ static void nov_seen(u32 id)
 }
 
 /* entry i, if it is still the one looked at: record n bytes and free it.  A thread that finds another one copying waits for
- * it (microseconds; at most some 10 ms), because the program reuses the buffer as soon as this returns; is the other
- * one still not ready, it is told that the rest of the buffer cannot be trusted.  n = ~0: not known (sends) */
+ * it (copy_wait).  n = ~0: not known (sends) */
 static void nov_finish(int i, const nov_snap *was, u32 n)
 {
     u32 id = was->id;
-    int e, k;
+    int e;
     nov_entry c;
     lock();
     if (!nov_same(i, was)) { unlock(); return; }
     if (nov[i].busy) {
         unlock();
-        for (k = 0; k < 30 && nov[i].id == id && nov[i].busy; k++) Sleep(k < 20 ? 0 : 1);
-        lock();
-        if (nov[i].id == id && nov[i].busy) nov[i].late = 1;
-        unlock();
+        copy_wait(&nov[i].id, id, &nov[i].busy, &nov[i].late);
         return;
     }
     nov[i].busy = 1;
@@ -1034,9 +1125,9 @@ static void nov_finish(int i, const nov_snap *was, u32 n)
     } else if (n && (e = find_sock(c.s)) >= 0) {
         u8 from[28];                                /* the sender's address may go the same way as the buffers */
         int fl = 0;
-        if (!c.from || !c.fromlen || !peek(c.fromlen, &fl, sizeof fl) || fl < 0) fl = 0;
+        if (!c.from || !c.fromlen || !safe_copy(&fl, c.fromlen, sizeof fl) || fl < 0) fl = 0;
         if (fl > (int)sizeof from) fl = sizeof from;
-        if (fl && !peek(c.from, from, (u32)fl)) fl = 0;
+        if (fl && !safe_copy(from, c.from, (u32)fl)) fl = 0;
         __sync_synchronize();
         if (nov[i].late) fl = 0;
         net_emit_bufs(REC_NET_RECV, e, c.call, c.b, c.nb, n, 0, &nov[i].late, fl ? (struct sockaddr *)from : 0, fl);
@@ -1059,8 +1150,13 @@ static void nov_end(u32 id, const LPWSAOVERLAPPED io, const DWORD *got, u32 n)
             ULONG_PTR v[2];
             DWORD k;
             if (!nov_look(i, &c) || c.id != id) return;
-            if (got) n = peek(got, &k, sizeof k) ? k : 0;
-            else if (io) n = peek(io, v, sizeof v) ? (u32)v[1] : 0;      /* gone meanwhile: then the entry is too */
+            if (got ? !safe_copy(&k, got, sizeof k) : io && !safe_copy(v, io, sizeof v)) {
+                n = 0;                                  /* gone meanwhile: then the entry should be too */
+                lock();
+                if (nov_same(i, &c) && !nov[i].busy && !c.send) lost();
+                unlock();
+            } else if (got) n = k;
+            else if (io) n = (u32)v[1];
             nov_finish(i, &c, n);
             return;
         }
@@ -1106,7 +1202,7 @@ static void nov_check(SOCKET s, int all)
         LONG stt;
         ULONG_PTR v[2];
         if (!nov_look(i, &c) || (!all && c.s != s) || (all == 2 && c.state == NOV_CALL)) continue;
-        if (!peek(c.ov, v, sizeof v)) {                                   /* gone: nobody can say what became of it */
+        if (!safe_copy(v, c.ov, sizeof v)) {                                   /* gone: nobody can say what became of it */
             lock();
             if (nov_same(i, &c) && !nov[i].busy && !c.send) __sync_fetch_and_add(&R->drops, 1);
             unlock();
@@ -1121,7 +1217,7 @@ static void nov_check(SOCKET s, int all)
             unlock();
             continue;
         }
-        if (!peek(c.ov, v, sizeof v) || (LONG)v[0] != stt) continue;     /* the count is written before the status is seen */
+        if (!safe_copy(v, c.ov, sizeof v) || (LONG)v[0] != stt) continue;     /* the count is written before the status is seen */
         nov_finish(i, &c, nov_count(&c, v));
     }
 }
@@ -1143,14 +1239,14 @@ static void send_before(send_note *w, int e, SOCKET s, LPWSABUF b, DWORD nb, u32
     while (!(w->id = (u16)__sync_add_and_fetch(&ids, 1))) ;
     for (k = 0; k < nb; k++) w->asked += b[k].len;
     net_emit_bufs(REC_NET_SEND, e, call, b, nb, w->asked, w->id, 0, to, tl);
-    if (ov && peek(ov, was, sizeof was)) w->entry = nov_add(ov, ctx, s, 0, 0, call, 0, 0, w->id, w->asked);
+    if (ov && safe_copy(was, ov, sizeof was)) w->entry = nov_add(ov, ctx, s, 0, 0, call, 0, 0, w->id, w->asked);
 }
 
 /* the count of a call that has already finished; ~0 when it does not say */
 static u32 sent_now(const send_note *w, const void *io)
 {
     ULONG_PTR v[2];
-    if (!peek(io, v, sizeof v) || (LONG)v[0] != 0 || !v[1] || v[1] > w->asked) return 0xffffffffu;
+    if (!safe_copy(v, io, sizeof v) || (LONG)v[0] != 0 || !v[1] || v[1] > w->asked) return 0xffffffffu;
     return (u32)v[1];
 }
 
@@ -1170,7 +1266,7 @@ static void send_after_ws(const send_note *w, SOCKET s, int r, DWORD err, LPWSAO
     DWORD k;
     if (r != 0 && err != WSA_IO_PENDING) { send_after(w, s, 0); return; }
     if (r != 0) nov_seen(w->entry);
-    send_after(w, s, r != 0 ? 0xffffffffu : sent ? (peek(sent, &k, sizeof k) ? k : 0xffffffffu)
+    send_after(w, s, r != 0 ? 0xffffffffu : sent ? (safe_copy(&k, sent, sizeof k) ? k : 0xffffffffu)
                                           : ov ? sent_now(w, ov) : w->asked);
 }
 
@@ -1215,11 +1311,11 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
     u32 id = 0;
     int use = 0;                    /* ov is one (a socket that ignores it may be given anything) */
     ULONG_PTR was[2];
-    DWORD err;
+    DWORD err, k;
     if (nnov && R && R->active) nov_check(s, 0);
     if (cr && nt_ok) return o_WSARecv(s, b, nb, got, fl, ov, cr);     /* recorded at the system call */
     if (R && R->active && b && nb && nb <= 4096 && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
-        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && (use = peek(ov, was, sizeof was)) != 0) {
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && (use = safe_copy(was, ov, sizeof was)) != 0) {
         id = nov_add(ov, ov, s, b, nb, CALL_WSARECV, 0, 0, 0, 0);
     }
     WS(r, o_WSARecv(s, b, nb, got, fl, ov, cr));
@@ -1228,8 +1324,8 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
         if (r == 0) nov_end(id, ov, got, 0);        /* got and ov may be gone: read only if nobody was told yet */
         else if (err == WSA_IO_PENDING) nov_seen(id);
         else nov_end(id, 0, 0, 0);
-    } else if (e >= 0 && r == 0 && !use && got && *got)
-        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, *got, 0, 0, 0, 0);
+    } else if (e >= 0 && r == 0 && !use && got && safe_copy(&k, got, sizeof k) && k)
+        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, k, 0, 0, 0, 0);
     SetLastError(err);
     return r;
 }
@@ -1241,11 +1337,12 @@ static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LP
     u32 id = 0;
     int use = 0;                    /* ov is one (a socket that ignores it may be given anything) */
     ULONG_PTR was[2];
-    DWORD err;
+    DWORD err, k;
+    int fl2;
     if (nnov && R && R->active) nov_check(s, 0);
     if (cr && nt_ok) return o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);     /* recorded at the system call */
     if (R && R->active && b && nb && nb <= 4096 && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
-        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && (use = peek(ov, was, sizeof was)) != 0) {
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr && (use = safe_copy(was, ov, sizeof was)) != 0) {
         id = nov_add(ov, ov, s, b, nb, CALL_WSARECVFROM, from, fromlen, 0, 0);
     }
     WS(r, o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr));
@@ -1254,8 +1351,9 @@ static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LP
         if (r == 0) nov_end(id, ov, got, 0);        /* got and ov may be gone: read only if nobody was told yet */
         else if (err == WSA_IO_PENDING) nov_seen(id);
         else nov_end(id, 0, 0, 0);
-    } else if (e >= 0 && r == 0 && !use && got && *got)
-        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, *got, 0, 0, from, from && fromlen ? *fromlen : 0);
+    } else if (e >= 0 && r == 0 && !use && got && safe_copy(&k, got, sizeof k) && k)
+        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, k, 0, 0, from,
+                      from && fromlen && safe_copy(&fl2, fromlen, sizeof fl2) ? fl2 : 0);
     SetLastError(err);
     return r;
 }
@@ -1861,10 +1959,15 @@ static BOOL WINAPI hk_WinUsb_ControlTransfer(PVOID ih, tk_setup sp, PUCHAR buf, 
     char port[8];
     HANDLE dev;
     if (R && R->active && wu_port(ih, port, &dev)) {
-        u32 k = (sp.RequestType & 0x80) ? (r && done ? *done : 0) : n;    /* in: what arrived; out: what was sent */
+        ULONG got = 0;
+        u32 k;
+        u8 *t = snap_get();
+        if (r && done && !safe_copy(&got, done, sizeof got)) { lost(); got = 0; }
+        k = (sp.RequestType & 0x80) ? got : n;                  /* in: what arrived; out: what was sent */
         if (k > n) k = n;
-        if (buf && k && IsBadReadPtr(buf, k)) k = 0;
-        emit(REC_USB_CTRL, dev, port, r != 0, r && done ? *done : 0, CALL_WINUSB_CONTROL, &sp, 8, buf, k);
+        k = grab(t, buf, buf && k < RING_MAXREC ? k : 0);
+        emit(REC_USB_CTRL, dev, port, r != 0, got, CALL_WINUSB_CONTROL, &sp, 8, t, k);
+        snap_put(t);
     }
     SetLastError(err);
     return r;
@@ -1881,9 +1984,12 @@ static BOOL WINAPI hk_WinUsb_ReadPipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n,
     char port[8];
     HANDLE dev;
     if (R && R->active && wu_port(ih, port, &dev)) {
-        u32 k = r && done ? *done : 0;
+        ULONG k = 0;
+        int ok = !r || !done || safe_copy(&k, done, sizeof k);
         if (k > n) k = n;
-        if (r) emit(REC_USB_XFER, dev, port, 1, pipe, CALL_WINUSB_READ, buf, k, 0, 0);
+        if (!ok) lost();
+        else if (r && k) emit_copy(REC_USB_XFER, dev, port, 1, pipe, CALL_WINUSB_READ, buf, k, 0);
+        else if (r) emit(REC_USB_XFER, dev, port, 1, pipe, CALL_WINUSB_READ, 0, 0, 0, 0);
         else if (err != ERROR_IO_PENDING) emit(REC_USB_XFER, dev, port, 0, pipe, CALL_WINUSB_READ, 0, 0, 0, 0);
     }
     SetLastError(err);
@@ -1900,8 +2006,8 @@ static BOOL WINAPI hk_WinUsb_WritePipe(PVOID ih, UCHAR pipe, PUCHAR buf, ULONG n
     tick_out();
     char port[8];
     HANDLE dev;
-    if (R && R->active && wu_port(ih, port, &dev) && buf && n && !IsBadReadPtr(buf, n))
-        emit(REC_USB_XFER, dev, port, r || err == ERROR_IO_PENDING, pipe, CALL_WINUSB_WRITE, buf, n, 0, 0);
+    if (R && R->active && wu_port(ih, port, &dev) && buf && n)
+        emit_copy(REC_USB_XFER, dev, port, r || err == ERROR_IO_PENDING, pipe, CALL_WINUSB_WRITE, buf, n, 0);
     SetLastError(err);
     return r;
 }
@@ -1970,29 +2076,71 @@ static u32 dev_cap(HANDLE h, const char *port, const char *what, u32 n, u32 cap)
 
 /* Reads still running (pend.h).  The program's status block is looked at without the lock, then the entry is taken only if
  * it is still the same use of it.  sure: over even when the block says the same as before the call, because the program was
- * told so or uses the block again. */
+ * told so or uses the block again.  Whoever learns of an end copies the bytes before it goes back to the program, or waits
+ * for the thread that is copying them. */
+static void pend_wait(int i, u32 id)
+{
+    if (pend[i].id == id && pend[i].busy) copy_wait(&pend[i].id, id, &pend[i].busy, &pend[i].late);
+}
+
+static void pend_free(int i)
+{
+    void *s;
+    lock();
+    s = pend_end(i);
+    unlock();
+    snap_put(s);
+}
+
+/* a DeviceIoControl's output that came after its input was recorded */
+static void pend_publish(int i)
+{
+    pend_entry *e = &pend[i];                           /* busy: nobody else changes it */
+    if (e->snap) emit(REC_IOCTL, e->h, e->port, e->code, 0, e->snap_n, 0, 0, e->snap, e->snap_n);
+    pend_free(i);
+}
+
 static void pend_finish(int i, const pend_entry *c, u32 call, int sure)
 {
     LONG st = -1;
     u32 n = 0;
-    int ok;
+    int k, gone = 1;
     ULONG_PTR v[2];
-    if (peek(c->io, v, sizeof v)) {
+    if (c->told) return;                                /* its bytes are copied already */
+    if (safe_copy(v, c->io, sizeof v)) {
         st = (LONG)v[0];
-        if (st == ST_PENDING || (!sure && !io_over(v, c->was))) return;
-        if (!peek(c->io, v, sizeof v) || (LONG)v[0] != st) return;  /* the count is written before the status is seen */
+        /* not over; or its bytes are being copied by a thread that knows better.  The count is written before the status is
+         * seen, hence the second look */
+        if (st == ST_PENDING || (!sure && !io_over(v, c->was)) || !safe_copy(v, c->io, sizeof v) || (LONG)v[0] != st) {
+            pend_wait(i, c->id);
+            return;
+        }
         n = (u32)v[1];
+        gone = 0;
     }
     lock();
-    ok = pend_claim(i, c);
+    k = pend_begin(i, c->id, 0);
     unlock();
-    if (!ok || !NT_OK(st) || !n || n > c->req) return;
-    if (c->code) {                                  /* a device's DeviceIoControl, finished later */
-        n = dev_cap(c->h, c->port, "DeviceIoControl output", n, DEV_CAP);
-        if (!IsBadReadPtr(c->buf, n)) emit(REC_IOCTL, c->h, c->port, c->code, 0, n, 0, 0, c->buf, n);
-    } else if (!IsBadReadPtr(c->buf, n)) {
-        if (c->port[0] == 'u') n = dev_cap(c->h, c->port, "read", n, DEV_CAP_RW);
-        emit(REC_READ, c->h, c->port, c->req, 0, call, c->buf, n, 0, 0);
+    if (k < 0) pend_wait(i, c->id);
+    if (k <= 0) return;
+    if (gone) lost();                                   /* nobody can say what became of it */
+    if (!NT_OK(st) || n > c->req) n = 0;
+    if (!c->code) {
+        if (n && c->port[0] == 'u') n = dev_cap(c->h, c->port, "read", n, DEV_CAP_RW);
+        emit_copy(REC_READ, c->h, c->port, c->req, 0, call, c->buf, n, &pend[i].late);
+        pend_free(i);
+    } else {                                            /* a device's DeviceIoControl, finished later */
+        u8 *s = 0;
+        if (n) {
+            n = dev_cap(c->h, c->port, "DeviceIoControl output", n, DEV_CAP);
+            n = grab(s = snap_get(), c->buf, n);
+        }
+        lock();
+        if (n && pend[i].late) { n = 0; lost(); }
+        if (!n) { snap_put(s); s = 0; }
+        k = pend_keep(i, s, n);                         /* still in its call: the input is recorded first, then this */
+        unlock();
+        if (!k) pend_publish(i);
     }
 }
 
@@ -2010,7 +2158,10 @@ static void pend_check(u32 call)
 {
     int i;
     pend_entry c;
-    if (npend) for (i = 0; i < MAXPEND; i++) if (pend_copy(i, &c) && c.state == PEND_RUN) pend_finish(i, &c, call, 0);
+    /* the poller leaves calls that have not returned to their thread; a thread of the program that comes from a wait may
+     * have been told of their end */
+    if (npend) for (i = 0; i < MAXPEND; i++)
+        if (pend_copy(i, &c) && (c.state == PEND_RUN || !on_poller())) pend_finish(i, &c, call, 0);
 }
 
 /* the same status block used again: what it held is finished (or abandoned) */
@@ -2022,7 +2173,7 @@ static void pend_reuse(tk_iosb *io)
         if (pend[i].io == io && pend_copy(i, &c) && c.io == io) {
             pend_finish(i, &c, 4, 1);
             lock();
-            pend_claim(i, &c);
+            if (pend_begin(i, c.id, 0) > 0) { pend_end(i); lost(); }        /* nobody can say how it ended */
             unlock();
         }
 }
@@ -2048,7 +2199,7 @@ static void pend_told(u32 id, u32 call)
     lock();
     if ((i = pend_index(id)) >= 0) pend_look(i, &c);
     unlock();
-    if (i >= 0) pend_finish(i, &c, call, 1);
+    if (i >= 0) pend_finish(i, &c, call, c.state == PEND_RUN);  /* in its call the block may still hold the old outcome */
 }
 
 /* a completion port handed out ctx with this outcome */
@@ -2059,16 +2210,8 @@ static void pend_port(PVOID ctx, LONG status, ULONG_PTR n)
     ULONG_PTR v[2];
     if (!ctx || !npend) return;
     for (i = 0; i < MAXPEND; i++) {
-        if (pend[i].ctx != ctx || !pend_copy(i, &c) || c.ctx != ctx) continue;
-        if (!peek(c.io, v, sizeof v) || (LONG)v[0] != status || v[1] != n) continue;    /* the message is about something else */
-        if (c.state == PEND_CALL && c.code) {   /* its input is recorded when the call returns, then this */
-            lock();
-            if (pend[i].io == c.io && pend[i].id == c.id) {
-                if (pend[i].state == PEND_CALL) { pend[i].told = 1; c.id = 0; }
-            }
-            unlock();
-            if (!c.id) return;
-        }
+        if (pend[i].ctx != ctx || !pend_copy(i, &c) || c.ctx != ctx || c.told || c.late) continue;
+        if (!safe_copy(v, c.io, sizeof v) || (LONG)v[0] != status || v[1] != n) continue;    /* the message is about something else */
         pend_finish(i, &c, 6, 1);
         return;
     }
@@ -2110,22 +2253,30 @@ static void pend_after(u32 id, tk_iosb *io, HANDLE h, HANDLE ev, PVOID apc, PVOI
         return;
     }
     lock();
-    if ((i = pend_index(id)) >= 0) { pend[i].state = PEND_RUN; told = pend[i].told; }
+    told = (i = pend_index(id)) >= 0 && pend_run(i);
     unlock();
-    if (told) pend_told(id, 6);
+    if (told) pend_publish(i);
 }
 
-/* the call has finished at once; 0: another thread was told first and has recorded the data */
-static int pend_now(u32 id)
+/* the call has finished at once.  1: its thread records the data and then calls pend_done with *at; 0: another thread was
+ * told first and has recorded it */
+static int pend_own(u32 id, int *at)
 {
-    int i;
-    pend_entry c;
+    int i, k, tries;
+    *at = -1;
     if (!id) return 1;
-    lock();
-    if ((i = pend_index(id)) >= 0) { pend_look(i, &c); pend_claim(i, &c); }
-    unlock();
-    return i >= 0;
+    for (tries = 0; tries < 2; tries++) {
+        lock();
+        k = (i = pend_index(id)) >= 0 ? pend_begin(i, id, 1) : 0;
+        unlock();
+        if (k > 0) *at = i;
+        if (k >= 0) return k;
+        pend_wait(i, id);
+    }
+    return 0;
 }
+
+static void pend_done(int at) { if (at >= 0) pend_free(at); }
 
 /* a call Tick does not follow is about to use this event */
 static void pend_other_use(HANDLE ev)
@@ -2138,7 +2289,9 @@ static void pend_other_use(HANDLE ev)
 
 static void pend_drop_handle(HANDLE h, u32 upto)
 {
+    int i;
     if (!npend) return;
+    for (i = 0; i < MAXPEND; i++) if (pend[i].io && pend[i].h == h && pend[i].busy) pend_wait(i, pend[i].id);
     lock();
     pend_forget(h, upto);
     unlock();
@@ -2284,10 +2437,18 @@ static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_io
         tick_in();
         if (st == ST_PENDING) {
             if (io) pend_after(id, io, h, ev, apc, ctx, buf, len, port, 0, was);
-        } else if (pend_now(id) && NT_OK(st) && io && !IsBadReadPtr(io, sizeof *io)) {
-            u32 n = (u32)io->Information;
-            if (n && n <= len && port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
-            if (n && n <= len && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, len, 0, 1, buf, n, 0, 0);
+        } else {
+            int at, mine = pend_own(id, &at);
+            tk_iosb v;
+            if (mine && NT_OK(st) && io) {
+                if (!safe_copy(&v, io, sizeof v)) lost();
+                else if (v.Information <= len) {
+                    u32 n = (u32)v.Information;
+                    if (n && port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
+                    emit_copy(REC_READ, h, port, len, 0, 1, buf, n, at >= 0 ? &pend[at].late : 0);
+                }
+            }
+            pend_done(at);
         }
         tick_out();
         SetLastError(err);
@@ -2311,13 +2472,12 @@ static LONG NTAPI nh_NtWriteFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_i
     if (ours && len) {
         DWORD err = GetLastError();
         tick_in();
-        if (!IsBadReadPtr(buf, len)) {
-            int done = NT_OK(st) && st != ST_PENDING;
-            u32 written = st == ST_PENDING ? 0xffffffffu
-                        : done && io && !IsBadReadPtr(io, sizeof *io) ? (u32)io->Information : 0;
-            u32 n = port[0] == 'u' ? dev_cap(h, port, "write", len, DEV_CAP_RW) : len;
-            emit(REC_WRITE, h, port, len, written, done ? 2 : 0, buf, n, 0, 0);
-        }
+        int done = NT_OK(st) && st != ST_PENDING;
+        tk_iosb v;
+        u32 written = st == ST_PENDING ? 0xffffffffu
+                    : !done || !io ? 0 : safe_copy(&v, io, sizeof v) ? (u32)v.Information : 0xffffffffu;
+        u32 n = port[0] == 'u' ? dev_cap(h, port, "write", len, DEV_CAP_RW) : len;
+        emit_copy(REC_WRITE, h, port, len, written, done ? 2 : 0, buf, n, 0);
         tick_out();
         SetLastError(err);
     }
@@ -2329,12 +2489,15 @@ static LONG NTAPI nh_NtWriteFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_i
 static void serial_ioctl(HANDLE h, const char *port, ULONG code, PVOID in, ULONG nin, LONG st)
 {
     int ok = NT_OK(st);
+    u32 v[5], need = code == SER_IOCTL(7) ? 20 : code == SER_IOCTL(19) ? 4 : code == SER_IOCTL(2) ? 8 : code == SER_IOCTL(6);
+    if (need && (!in || nin < need)) return;
+    if (need && !safe_copy(v, in, need)) { lost(); return; }
     switch (code) {
     case SER_IOCTL(1): case SER_IOCTL(3): case SER_IOCTL(23): case SER_IOCTL(25):    /* baud, line, chars, handflow */
         if (ok) report_dcb(h, port);
         break;
     case SER_IOCTL(7):                                                                /* timeouts */
-        if (in && nin >= 20 && !IsBadReadPtr(in, 20)) emit(REC_TIMEOUTS, h, port, ok, 0, 2, in, 20, 0, 0);
+        emit(REC_TIMEOUTS, h, port, ok, 0, 2, v, 20, 0, 0);
         break;
     case SER_IOCTL(9): emit(REC_ESCAPE, h, port, SETDTR, ok, 2, 0, 0, 0, 0); break;
     case SER_IOCTL(10): emit(REC_ESCAPE, h, port, CLRDTR, ok, 2, 0, 0, 0, 0); break;
@@ -2346,13 +2509,13 @@ static void serial_ioctl(HANDLE h, const char *port, ULONG code, PVOID in, ULONG
     case SER_IOCTL(5): emit(REC_ESCAPE, h, port, CLRBREAK, ok, 2, 0, 0, 0, 0); break;
     case SER_IOCTL(11): emit(REC_ESCAPE, h, port, RESETDEV, ok, 2, 0, 0, 0, 0); break;
     case SER_IOCTL(19):                                                               /* purge */
-        if (in && nin >= 4 && !IsBadReadPtr(in, 4)) emit(REC_PURGE, h, port, *(u32 *)in, ok, 2, 0, 0, 0, 0);
+        emit(REC_PURGE, h, port, v[0], ok, 2, 0, 0, 0, 0);
         break;
     case SER_IOCTL(2):                                                                /* queue sizes (SetupComm) */
-        if (in && nin >= 8 && !IsBadReadPtr(in, 8)) emit(REC_SETUP, h, port, ((u32 *)in)[0], ((u32 *)in)[1], 2, 0, 0, 0, 0);
+        emit(REC_SETUP, h, port, v[0], v[1], 2, 0, 0, 0, 0);
         break;
     case SER_IOCTL(6):                                                                /* TransmitCommChar */
-        if (in && nin >= 1 && !IsBadReadPtr(in, 1)) emit(REC_WRITE, h, port, 1, ok ? 1 : 0, 5, in, 1, 0, 0);
+        emit(REC_WRITE, h, port, 1, ok ? 1 : 0, 5, v, 1, 0, 0);
         break;
     default:
         break;                      /* queries, waits for events: not recorded */
@@ -2479,7 +2642,7 @@ static LONG afd_call(int kind, LPWSABUF b, u32 nb, int dgram, HANDLE h, HANDLE e
     tick_in();
     if (nnov && kind == 2) nov_check((SOCKET)h, 0);
     e = afd_entry((SOCKET)h, dgram);
-    if (e >= 0 && io) mine = peek(io, was, sizeof was);
+    if (e >= 0 && io) mine = safe_copy(was, io, sizeof was);
     if (e >= 0 && kind == 1) send_before(&w, e, (SOCKET)h, b, nb, CALL_AFD_SEND, mine ? (LPWSAOVERLAPPED)io : 0, ctx, 0, 0);
     else if (mine) id = nov_add((LPWSAOVERLAPPED)io, ctx, (SOCKET)h, b, nb, CALL_AFD_RECV, 0, 0, 0, 0);
     tick_out();
@@ -2536,14 +2699,25 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
         tick_in();
         if (port[0] == 'u') {                                           /* a USB/vendor device */
             u32 ni = in && nin ? dev_cap(h, port, "DeviceIoControl input", nin, DEV_CAP) : 0;
-            int mine = st == ST_PENDING || pend_now(id);
-            u32 no = mine && NT_OK(st) && st != ST_PENDING && out && io && !IsBadReadPtr(io, sizeof *io) &&
-                     io->Information <= nout ? (u32)io->Information : 0;
-            if (ni && IsBadReadPtr(in, ni)) ni = 0;
-            if (no) no = dev_cap(h, port, "DeviceIoControl output", no, DEV_CAP);
-            else if (nout > DEV_CAP) dev_cap(h, port, "DeviceIoControl output buffer", nout, DEV_CAP);
-            if (no && IsBadReadPtr(out, no)) no = 0;
-            emit(REC_IOCTL, h, port, code, ni, no, in, ni, out, no);
+            int at = -1, mine = st != ST_PENDING && pend_own(id, &at);
+            u32 no = 0;
+            u8 *t = snap_get(), *o = t ? t + DEV_CAP : 0;
+            tk_iosb v;
+            /* the call is recorded also when its bytes could not be copied (counted as lost) */
+            ni = grab(t, in, ni);
+            if (at >= 0 && pend[at].told) {             /* the program heard of the end first: that thread has copied it */
+                if (NT_OK(st)) { o = pend[at].snap; no = pend[at].snap_n; }
+            } else if (mine && NT_OK(st) && out && io) {
+                if (!safe_copy(&v, io, sizeof v)) lost();
+                else if (v.Information && v.Information <= nout) {
+                    no = grab(o, out, dev_cap(h, port, "DeviceIoControl output", (u32)v.Information, DEV_CAP));
+                    if (no && at >= 0 && pend[at].late) { no = 0; lost(); }
+                }
+            }
+            if (!no && nout > DEV_CAP) dev_cap(h, port, "DeviceIoControl output buffer", nout, DEV_CAP);
+            emit(REC_IOCTL, h, port, code, ni, no, t, ni, o, no);
+            pend_done(at);
+            snap_put(t);
             if (st == ST_PENDING && out && nout && io) pend_after(id, io, h, ev, apc, ctx, out, nout, port, code, was);
         } else serial_ioctl(h, port, code, in, nin, st);
         tick_out();
@@ -2729,7 +2903,7 @@ static LONG NTAPI nh_NtWaitForMultipleObjects(ULONG n, HANDLE *hs, int type, BOO
     if (npend && n && n <= 64 && R && R->active) {
         DWORD err = GetLastError();
         HANDLE h[64];
-        if (!tick_busy() && peek(hs, h, n * (u32)sizeof *h)) for (i = 0; i < n; i++) any |= id[i] = pend_find(h[i], 0);
+        if (!tick_busy() && safe_copy(h, hs, n * (u32)sizeof *h)) for (i = 0; i < n; i++) any |= id[i] = pend_find(h[i], 0);
         SetLastError(err);
     }
     st = t_NtWaitForMultipleObjects(n, hs, type, al, to);
@@ -2753,7 +2927,7 @@ static void io_port(PVOID ctx, LONG status, ULONG_PTR n)
     pend_port(ctx, status, n);
     if (nnov) for (i = 0; i < MAXNOV; i++) {
         if (nov[i].ctx != ctx || !nov_look(i, &c) || c.ctx != ctx) continue;
-        if (!peek(c.ov, v, sizeof v) || (LONG)v[0] != status || (u32)v[1] != (u32)n) continue;
+        if (!safe_copy(v, c.ov, sizeof v) || (LONG)v[0] != status || (u32)v[1] != (u32)n) continue;
         if (at >= 0) { at = -1; break; }                /* two that fit: nov_check decides */
         at = i;
         hit = c;
@@ -2906,6 +3080,7 @@ static int nt_hook(u8 *f, void *hook, void **tramp)
 static DWORD WINAPI pend_poller(LPVOID arg)
 {
     (void)arg;
+    poller_tid = GetCurrentThreadId();
     tick_in();
     for (;;) {
         if (poll_wake) WaitForSingleObject(poll_wake, npend || nnov ? 1 : 20);
