@@ -349,7 +349,12 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
-@@TESTED@@
+Tick 0.9.8 (2026-12-23), *.NET programs*: in a Windows 10 VM (VirtualBox) a test program that exchanges numbered messages
+over a .NET connection (net.tcp) was recorded. Started from Tick, 64 and 32 bit: all 400 messages, byte for byte, both
+directions. Joined while it was running, 64 and 32 bit: every message from the moment of joining (from about the 100th of 500) to the
+last. The two started from Tick were also recorded completely on a Windows 11 PC, with an earlier build of 0.9.8. Known fault: once in the four
+runs Tick did not close within 8 s after the recording (joined, 64 bit) and had to be ended; the recorded messages were complete.
+All test suites pass under Wine, and the recording tests in a Windows XP VM. Untested: Windows 7, and any instrument with 0.9.8.
 
 Tick 0.9.6 (2026-12-09), *network on real Windows*: in a Windows 10 VM (VirtualBox) an FTIR vendor program that
 talks HTTP to its bench through WinINet was run against an emulated bench. Started from Tick, every request and
