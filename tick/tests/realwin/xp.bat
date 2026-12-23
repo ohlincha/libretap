@@ -10,6 +10,13 @@ ver > ver.txt
 nput %H% 5899 ver.txt ver.txt
 call :socket sock1 std
 call :socket sock2 raw
+rem what Windows does with an OVERLAPPED it ignores: without Tick, then with it; both must be the same
+mkdir C:\sockets
+fakesocket.exe 5811 plain %H%
+move C:\sockets\fields-5811-32.txt C:\sockets\ref.txt > nul
+call :socket sock3 plain
+nput %H% 5899 fields-ref.txt C:\sockets\ref.txt
+nput %H% 5899 fields-tick.txt C:\sockets\fields-5811-32.txt
 start DemoInstrument.exe
 call :pause 3
 start Tick.exe /run C:\tickw\DemoMeter.exe /connect /gain4
