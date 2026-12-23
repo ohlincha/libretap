@@ -270,10 +270,9 @@ int cmdRecord(const QStringList& args) {
     if (!cam.isEmpty() && cam != QLatin1String("none")) {
         QEventLoop loop;
         QString camErr;
-        QObject::connect(&feed, &CameraFeed::opened, &loop, &QEventLoop::quit);
+        bool opened = false;   // set and quit in one slot: as two, the loop could end before the second one ran
+        QObject::connect(&feed, &CameraFeed::opened, &loop, [&] { opened = true, loop.quit(); });
         QObject::connect(&feed, &CameraFeed::failed, &loop, [&](const QString& e) { camErr = e, loop.quit(); });
-        bool opened = false;
-        QObject::connect(&feed, &CameraFeed::opened, &loop, [&] { opened = true; });
         QTimer::singleShot(60000, &loop, &QEventLoop::quit);
         feed.open(cam);
         loop.exec();
