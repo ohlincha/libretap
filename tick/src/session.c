@@ -28,6 +28,8 @@ static int json_dirty, flush_now;
 static volatile int closing;
 static void *wake, *writer_thread;
 static int broken_line, dirty;          /* the writer's own */
+static volatile u32 written;            /* counts the writer's finished writes and flushes */
+#define WRITER_STUCK_MS 60000           /* no write finished for so long: the drive does not answer any more */
 static char note[256];
 static char capture_proc[TICK_PATH];
 
@@ -49,6 +51,7 @@ void cat_str(char *d, const char *s, u32 cap)
 }
 
 int session_active(void) { return active; }
+int session_stuck(void) { return writer_thread && !active; }
 const char *session_dir(void) { return dir; }
 const char *session_root(void) { return root; }
 u32 session_bytes_kb(void) { return (u32)(bytes >> 10); }
@@ -161,6 +164,7 @@ static int write_pass(void)
             lost_total += c->lines;
             unlock();
         } else { broken_line = 0; dirty = 1; }
+        written++;
         lock();
         q_mem -= c->cap;
         if (!q_spare && c->cap == CHUNK) { q_spare = c; c = 0; }
@@ -170,6 +174,7 @@ static int write_pass(void)
     if (js) { write_session_json(&j); sb_free(&j); }
     if (dirty && (urgent || p_ms() - last_flush >= 1000)) {
         pf_flush(hev);
+        written++;
         dirty = 0;
         last_flush = p_ms();            /* after the flush: a slow stick is not flushed without a pause */
     }
@@ -262,6 +267,8 @@ static int try_root(const char *base)
     return 1;
 }
 
+static void finish(void);
+
 int session_start(char *err, u32 errcap)
 {
     char base[TICK_PATH];
@@ -269,6 +276,14 @@ int session_start(char *err, u32 errcap)
     sbuf b;
 
     if (active) return 1;
+    if (writer_thread) {                /* the last recording's drive did not answer (session_stop) */
+        if (!p_join(writer_thread, 0)) {
+            copy_str(err, "The drive of the last recording does not answer. Close Tick and start it again.", errcap);
+            return 0;
+        }
+        writer_thread = 0;
+        finish();
+    }
     lock();
     started_us = clock_now_us();
     dropped = lost_total = 0;
@@ -327,9 +342,9 @@ int session_start(char *err, u32 errcap)
     return 1;
 }
 
-void session_stop(void)
+int session_stop(void)
 {
-    if (!active) return;
+    if (!active) return 1;
     ev_status("status", "Tick stopped recording");
     lock();
     active = 0;
@@ -337,10 +352,22 @@ void session_stop(void)
     unlock();
     closing = 1;
     if (writer_thread) {
+        u32 seen = written, t0 = p_ms();
         p_event_set(wake);
-        p_join(writer_thread);
+        /* a slow stick gets all the time it needs, as long as it takes something */
+        while (!p_join(writer_thread, 500)) {
+            if (written != seen) { seen = written; t0 = p_ms(); }
+            else if (p_ms() - t0 >= WRITER_STUCK_MS) return 0;
+        }
         writer_thread = 0;
     } else write_pass();
+    finish();
+    return 1;
+}
+
+/* everything is written: close the files */
+static void finish(void)
+{
     lock();
     pf_flush(hev);
     pf_close(hev);

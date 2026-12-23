@@ -162,10 +162,11 @@ int p_thread(void (*fn)(void), void **thread)
     return *thread != 0;
 }
 
-void p_join(void *thread)
+int p_join(void *thread, u32 ms)
 {
-    WaitForSingleObject((HANDLE)thread, INFINITE);
+    if (WaitForSingleObject((HANDLE)thread, ms) == WAIT_TIMEOUT) return 0;
     CloseHandle((HANDLE)thread);
+    return 1;
 }
 
 void *p_event(void) { return CreateEventA(0, FALSE, FALSE, 0); }

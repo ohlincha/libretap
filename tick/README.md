@@ -337,6 +337,7 @@ WINE=/path/to/wine tests/wine-safety.sh win2k /tmp/tickwine   # worst cases (kil
 WINE=/path/to/wine tests/wine-test64.sh win7 /tmp/tickwine    # 64-bit program, TickEyes, program-only capture
 WINE=/path/to/wine tests/wine-test-netusb.sh win7 /tmp/tickwine  # network + device listener, 32 and 64 bit
 WINE=/path/to/wine tests/wine-test-programs.sh win7 /tmp/tickwine  # Settings > Start a program: list, shortcut, restart, Pick window
+WINE=/path/to/wine tests/wine-test-close.sh build/Tick.exe /tmp/tickwine  # program ends, Tick closed at once, many times
 WINE=/path/to/wine tests/wine-test-survey.sh win7 /tmp/tickwine    # Find out: serial, card, TCP, pipe, short connections
 TICK_TEST_OPENSSL_DIR=/private/openssl WINE=/path/to/wine tests/wine-test-tls.sh win7 /tmp/tickwine  # TLS decrypted
 tests/linux-test-programs.sh /tmp/ticklinux                     # the same for Linux (window and terminal)
@@ -352,8 +353,11 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 Tick 0.9.8 (2026-12-23), *.NET programs*: in a Windows 10 VM (VirtualBox) a test program that exchanges numbered messages
 over a .NET connection (net.tcp) was recorded. Started from Tick, 64 and 32 bit: all 400 messages, byte for byte, both
 directions. Joined while it was running, 64 and 32 bit: every message from the moment of joining (from about the 100th of 500) to the
-last. The two started from Tick were also recorded completely on a Windows 11 PC, with an earlier build of 0.9.8. Known fault: once in the four
+last. The two started from Tick were also recorded completely on a Windows 11 PC, with an earlier build of 0.9.8. Once in the four
 runs Tick did not close within 8 s after the recording (joined, 64 bit) and had to be ended; the recorded messages were complete.
+Cause: closing waited for the screenshot thread, and that thread, reading the title of the active window, which was Tick's
+own, waited for the closing one, up to 30 s (Stop could do the same). Under Wine the same fault was provoked at every close
+(`tests/wine-test-close.sh`); there it is fixed, 16 closes of 16. Not yet repeated on real Windows.
 All test suites pass under Wine, and the recording tests in a Windows XP VM. Untested: Windows 7, and any instrument with 0.9.8.
 
 Tick 0.9.6 (2026-12-09), *network on real Windows*: in a Windows 10 VM (VirtualBox) an FTIR vendor program that

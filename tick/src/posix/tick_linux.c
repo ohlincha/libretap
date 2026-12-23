@@ -213,7 +213,7 @@ static void stop_rec(void)
     if (!session_active()) return;
     capture_stop();
     listener_session_changed();
-    session_stop();
+    if (!session_stop()) show("The drive does not answer. The end of the recording may be missing.");
     if (!tui) printf("tick: stopped\n");
 }
 

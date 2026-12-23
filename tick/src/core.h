@@ -52,7 +52,8 @@ void clock_iso(sbuf *b, u64 us);        /* "2026-11-30T10:15:00.123+01:00" */
 
 /* ---- session (session.c) ---- */
 int session_start(char *err, u32 errcap);
-void session_stop(void);
+int session_stop(void);                 /* 0: the drive did not answer, the end of the recording may be missing */
+int session_stuck(void);                /* and it still does not */
 int session_active(void);
 const char *session_dir(void);          /* with trailing backslash */
 const char *session_root(void);         /* the folder that holds the sessions */
@@ -97,7 +98,7 @@ u32 p_ms(void);                         /* monotonic milliseconds */
 void p_hostname(char *out, u32 cap);
 void p_os(sbuf *b);                     /* "Windows 5.0 build 2195", "Linux 6.12.1 x86_64" */
 int p_thread(void (*fn)(void), void **thread);         /* 0: not started */
-void p_join(void *thread);
+int p_join(void *thread, u32 ms);         /* 1: it has ended (and is forgotten), 0: not within ms */
 void *p_event(void);                    /* auto-reset; NULL on failure */
 void p_event_set(void *ev);
 void p_event_wait(void *ev, u32 ms);

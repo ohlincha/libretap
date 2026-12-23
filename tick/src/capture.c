@@ -31,6 +31,8 @@ static struct {
     sbuf ev;
 } C;
 
+static char own_title[512];             /* not on the stack: written by the window's thread, perhaps after we gave up */
+
 typedef BOOL (WINAPI *GETCURSORINFO)(PCURSORINFO);
 static GETCURSORINFO pGetCursorInfo;
 
@@ -352,12 +354,30 @@ fail:
     PostMessageA(g_hwnd, WM_TICK_ERROR, 0, (LPARAM)"Could not write a screenshot");
 }
 
+/* The title of a window of another program is only read.  For one of Tick's own windows GetWindowText asks the thread
+ * of that window and waits for its answer: closing Tick, that thread waits for this one (capture_stop), and until
+ * 0.9.8 the two waited for each other.  So: at most 200 ms, and not at all once we are to stop; 0 = not known now. */
+static int title_of(HWND w, char *t, int cap)
+{
+    typedef LRESULT (WINAPI *SMTO)(HWND, UINT, WPARAM, LPARAM, UINT, UINT, PDWORD);
+    DWORD pid = 0, r = 0;
+    SMTO ask;
+    t[0] = 0;
+    if (!w) return 1;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) { GetWindowTextA(w, t, cap); return 1; }
+    ask = (SMTO)(void *)GetProcAddress(GetModuleHandleA("user32.dll"), "SendMessageTimeoutA");
+    if (!ask || WaitForSingleObject(stop_ev, 0) == WAIT_OBJECT_0) return 0;
+    own_title[0] = 0;
+    if (!ask(w, WM_GETTEXT, sizeof own_title, (LPARAM)own_title, SMTO_NORMAL, 200, &r)) return 0;
+    copy_str(t, own_title, (u32)cap);
+    return 1;
+}
+
 static void window_title(void)
 {
     char t[512];
-    HWND fg = GetForegroundWindow();
-    t[0] = 0;
-    if (fg) GetWindowTextA(fg, t, sizeof t);
+    if (!title_of(GetForegroundWindow(), t, sizeof t)) return;
     if (lstrcmpA(t, C.title) == 0) return;
     copy_str(C.title, t, sizeof C.title);
     ev_begin(&C.ev, clock_now_us(), "input");
@@ -392,6 +412,10 @@ int capture_start(void)
 {
     DWORD id;
     HMODULE u = GetModuleHandleA("user32.dll");
+    if (th) {                               /* the last recording's thread did not end in time (capture_stop) */
+        if (WaitForSingleObject(th, 0) != WAIT_OBJECT_0) return 0;
+        capture_stop();
+    }
     pGetCursorInfo = u ? (GETCURSORINFO)(void *)GetProcAddress(u, "GetCursorInfo") : 0;
     memset(&C, 0, sizeof C);
     cur_pid = 0xffffffffu;
@@ -408,7 +432,7 @@ void capture_stop(void)
 {
     if (!th) return;
     SetEvent(stop_ev);
-    WaitForSingleObject(th, 30000);
+    if (WaitForSingleObject(th, 30000) != WAIT_OBJECT_0) return;    /* it still uses all this; it ends by itself */
     CloseHandle(th);
     CloseHandle(stop_ev);
     th = 0;

@@ -117,7 +117,15 @@ int p_thread(void (*fn)(void), void **thread)
     return 1;
 }
 
-void p_join(void *thread) { pthread_join((pthread_t)thread, 0); }
+int p_join(void *thread, u32 ms)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += (long)(ms % 1000) * 1000000;
+    if (t.tv_nsec >= 1000000000) { t.tv_sec++; t.tv_nsec -= 1000000000; }
+    return pthread_timedjoin_np((pthread_t)thread, 0, &t) != ETIMEDOUT;
+}
 
 typedef struct { pthread_mutex_t m; pthread_cond_t c; int on; } event;
 

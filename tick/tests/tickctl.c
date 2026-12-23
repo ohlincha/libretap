@@ -161,6 +161,8 @@ static int ctl_main(int argc, char **argv)
         printf("%ld x %ld\n", r.right - r.left, r.bottom - r.top);
     } else if (!strcmp(argv[1], "sync")) {
         SendMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_SYNC, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_SYNC));
+    } else if (!strcmp(argv[1], "front")) {       /* Tick's own window is the active one, as after a click on it */
+        SetForegroundWindow(w);
     } else if (!strcmp(argv[1], "close")) {
         int i;
         PostMessageA(w, WM_CLOSE, 0, 0);

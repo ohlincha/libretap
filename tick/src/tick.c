@@ -336,6 +336,7 @@ static int start_recording(int find)
     if (find) cfg_sync_kinds();
     if (!session_start(err, sizeof err)) {
         /* not next to Tick.exe (write-protected stick, read-only folder): ask, never guess */
+        if (session_stuck()) { MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR); return 0; }
         if (g_cfg.dir[0] || !ask_folder(g_cfg.dir)) {
             if (g_cfg.dir[0]) MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
             g_cfg.dir[0] = 0;
@@ -374,7 +375,7 @@ static void stop_recording(void)
         SetWindowTextA(h_stat1, "Writing the rest of the recording. Please wait...");
         UpdateWindow(h_stat1);
     }
-    session_stop();
+    if (!session_stop()) show_msg("The drive does not answer. The end of the recording may be missing.");
     update_buttons();
 }
 
