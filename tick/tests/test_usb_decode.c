@@ -19,6 +19,11 @@ static char lines[64][1200];
 static int nlines;
 void copy_str(char *d, const char *s, u32 cap) { snprintf(d, cap, "%s", s ? s : ""); }
 void cat_str(char *d, const char *s, u32 cap) { size_t n = strlen(d); if (n < cap) snprintf(d + n, cap - n, "%s", s); }
+int session_active(void) { return 1; }
+u32 session_take_dropped(void) { return 0; }
+void session_add_lost(u32 n) { (void)n; }
+u64 clock_now_us(void) { return 0; }
+u32 p_ms(void) { return 0; }
 int session_has_source(const char *id) { (void)id; return 0; }
 void session_add_source(const char *id, const char *json) { printf("source %s: %s\n", id, json); }
 void ev_begin(sbuf *b, u64 t, const char *kind) { (void)t; sb_reset(b); sb_str(b, "{\"kind\":\""); sb_str(b, kind); sb_putc(b, '"'); }

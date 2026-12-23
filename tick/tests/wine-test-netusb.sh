@@ -13,6 +13,7 @@ WINESERVER=${WINESERVER:-$(dirname "$WINE")/wineserver}
 export WINEPREFIX=${WINEPREFIX:-$scratch/pfx} WINEDEBUG=${WINEDEBUG:--all} WINEDLLOVERRIDES="mscoree,mshtml="
 "$WINE" reg add 'HKCU\Software\Wine' /v Version /d "$ver" /f >/dev/null 2>&1
 "$WINESERVER" -k 2>/dev/null || true
+mkdir -p "$scratch"
 t="$WINEPREFIX/drive_c/netusb"
 rm -rf "$t"; mkdir -p "$t"
 cp "$here/build/Tick.exe" "$here/build/tickctl.exe" "$here/build/fakedevices.exe" "$here/build/fakedevices64.exe" "$t/"
