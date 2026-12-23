@@ -11,6 +11,7 @@
 #include "../src/ring.h"
 #include "../src/conn.h"
 #include "../src/live.h"
+#include "../hook/pend.h"
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -426,6 +427,126 @@ static void test_sendcount(void)
     puts("counts ok");
 }
 
+/* a send of the text s (outcome still to come), as send_rec */
+static void send_text(u16 id, u32 a, const char *s)
+{
+    u8 p[600];
+    ring_rec r;
+    tick_net *ni = (tick_net *)p;
+    memset(&r, 0, sizeof r);
+    memset(p, 0, sizeof *ni);
+    strcpy((char *)p + sizeof *ni, s);
+    r.type = REC_NET_SEND; r.a = a; r.b = 0xffffffffu; r.dlen = (u32)(sizeof *ni + strlen(s));
+    strcpy(r.port, "n1");
+    ni->proto = 6; ni->pad = id; ni->remote[0] = 2; ni->remote[3] = 80; ni->remote[4] = 10; ni->remote[7] = 1;
+    conn_record(&r, p, 0, 1000);
+}
+
+static void shown_is(const char *what, const char *want)
+{
+    conn c;
+    char t[200];
+    conn_rows(&c, 1, 9000);
+    conn_text(t, sizeof t, &c);
+    if (strcmp(t, want)) { printf("preview: %s: \"%s\", not \"%s\"\n", what, t, want); exit(1); }
+}
+
+/* the live preview never shows bytes that did not go out */
+static void test_preview(void)
+{
+    char big[101];
+    u32 i;
+    conn_reset();
+    send_text(1, 0, "ABC"); send_text(2, 0, "DEF"); send_text(3, 0, "GHI");
+    shown_is("all", "ABCDEFGHI");
+    send_rec(REC_NET_SENT, 1, 3, 0, 0, 1000);
+    shown_is("first failed", "DEFGHI");
+    send_rec(REC_NET_SENT, 2, 3, 1, 0, 1000);
+    shown_is("second cut short", "DGHI");
+    send_text(4, 0, "JK");
+    send_rec(REC_NET_SENT, 3, 3, 0, 0, 1000);
+    shown_is("third failed", "DJK");
+    send_rec(REC_NET_SENT, 4, 2, 2, 0, 1000);
+    shown_is("last went out", "DJK");
+    conn_reset();                                       /* the shown part is full: what would follow is not known any more */
+    memset(big, 'x', 100); big[100] = 0;
+    send_text(1, 0, "ABC"); send_text(2, 0, big);
+    send_rec(REC_NET_SENT, 1, 3, 0, 0, 1000);
+    send_text(3, 0, "END");
+    big[61] = 0; strcat(big, "...");
+    shown_is("full", big);
+    conn_reset();                                       /* pieces of two sends mixed */
+    send_text(1, 0, "ABC"); send_text(2, 0, "123"); send_text(1, 3, "DEF");
+    send_rec(REC_NET_SENT, 1, 6, 0, 0, 1000);
+    shown_is("mixed", "");
+    conn_reset();                                       /* a piece was lost on the way to Tick */
+    send_text(1, 0, "ABC"); send_text(2, 3, "DEF");
+    send_rec(REC_NET_SENT, 2, 6, 4, 0, 1000);
+    shown_is("incomplete", "");
+    conn_reset();                                       /* too many unknown ones: the first is given up */
+    for (i = 1; i <= 4097; i++) send_text((u16)i, 0, "Q");
+    shown_is("given up", "");
+    puts("preview ok");
+}
+
+static u32 pend_new(void *io, void *h, void *ev, void *ctx, int state)
+{
+    pend_entry e;
+    memset(&e, 0, sizeof e);
+    e.io = io; e.h = h; e.ev = ev; e.ctx = ctx; e.state = state;
+    return pend_put(&e);
+}
+
+/* the listener's table of running reads */
+static void test_pend(void)
+{
+    char io[80], h1, h2, ev, ev2, ctx;
+    ULONG_PTR was[2] = {0, 16}, v[2] = {0, 16};
+    pend_entry c, d;
+    u32 a, b;
+    int i;
+    CHECK(!io_over(v, was));
+    v[1] = 15; CHECK(io_over(v, was));
+    v[0] = IO_PENDING; CHECK(!io_over(v, was));
+    was[0] = IO_PENDING; v[0] = 0; CHECK(io_over(v, was));
+    /* looked at, taken by another, the same block and slot used again: the old copy takes nothing */
+    a = pend_new(io, &h1, &ev, io, PEND_RUN);
+    i = pend_index(a);
+    CHECK(i >= 0 && pend_look(i, &c) && pend_claim(i, &c) && !pend_claim(i, &c) && !npend);
+    for (b = 0; b < MAXPEND; b++) { a = pend_new(io, &h1, &ev, io, PEND_RUN); if (pend_index(a) == i) break; pend_look(pend_index(a), &d); pend_claim(pend_index(a), &d); }
+    CHECK(pend_index(a) == i && pend[i].io == c.io && !pend_claim(i, &c) && npend == 1);
+    CHECK(pend[i].ctx == io && pend_of(&ev, 0) == a && pend_of(0, io) == a && !pend_of(&ev2, 0));
+    /* closed: only what was started before */
+    b = pend_new(io + 1, &h1, 0, 0, PEND_RUN);
+    pend_forget(&h1, a);
+    CHECK(pend_index(a) < 0 && pend_index(b) >= 0 && npend == 1);
+    pend_forget(&h2, pend_ids); CHECK(npend == 1);
+    pend_forget(&h1, pend_ids); CHECK(npend == 0);
+    /* one event for two operations, or for something else too, says nothing; nor before the call has returned */
+    a = pend_new(io, &h1, &ev, 0, PEND_RUN);
+    b = pend_new(io + 1, &h1, &ev, 0, PEND_RUN);
+    CHECK(a && b && !pend_of(&ev, 0));
+    a = pend_new(io + 2, &h1, &ev2, 0, PEND_CALL);
+    CHECK(!pend_of(&ev2, 0));
+    pend[pend_index(a)].state = PEND_RUN; CHECK(pend_of(&ev2, 0) == a);
+    pend_event_shared(&ev2); CHECK(!pend_of(&ev2, 0));
+    pend_forget(&h1, pend_ids);
+    /* one context for two blocks, also when the first has ended */
+    a = pend_new(io, &h1, 0, &ctx, PEND_RUN); CHECK(pend[pend_index(a)].ctx == &ctx);
+    pend_forget(&h1, pend_ids);
+    a = pend_new(io, &h1, 0, &ctx, PEND_RUN); CHECK(pend[pend_index(a)].ctx == &ctx);
+    pend_forget(&h1, pend_ids);
+    a = pend_new(io + 1, &h1, 0, &ctx, PEND_RUN); CHECK(!pend[pend_index(a)].ctx);
+    pend_forget(&h1, pend_ids);
+    /* full; the counter goes round */
+    pend_ids = 0xfffffff0u;
+    for (b = 0; b < MAXPEND; b++) CHECK(pend_new(io + b, &h1, 0, 0, PEND_RUN));
+    CHECK(!pend_new(io + 70, &h1, 0, 0, PEND_RUN) && npend == MAXPEND);
+    pend_forget(&h1, 0xfffffff8u); CHECK(npend == MAXPEND - 8);
+    pend_forget(&h1, pend_ids); CHECK(!npend);
+    puts("pending table ok");
+}
+
 /* the program's own connection is silent although other traffic is counted */
 static void test_quiet(void)
 {
@@ -544,6 +665,8 @@ int main(int argc, char **argv)
     test_conn();
     test_sent();
     test_sendcount();
+    test_preview();
+    test_pend();
     test_quiet();
     test_ring();
     test_zlib(dir);

@@ -8,8 +8,9 @@ static int ntab;
 static struct { char port[8]; char name[24]; } dev[64];
 static int ndev;
 /* sends counted before their outcome was known.  msg: which outgoing message of tab[slot] (its n_out) they are in;
- * end: how far into the send the counted bytes go; kept: that message also holds bytes that did go out */
-typedef struct { char port[8]; u16 id; int slot, kept; u32 msg, bytes, end; } unsure;
+ * end: how far into the send the counted bytes go; kept: that message also holds bytes that did go out;
+ * at: where in the message they begin; split: they are not in one piece there */
+typedef struct { char port[8]; u16 id; int slot, kept, split; u32 msg, bytes, end, at; } unsure;
 #define UNSURE_MAX 4096                 /* the listener itself follows 256 at a time; beyond that the oldest is given up */
 static unsure *wait_tab;
 static u32 nwait, wait_cap;
@@ -92,6 +93,7 @@ static void add(conn *c, u32 id, int out, const u8 *p, u32 n, u32 now)
     }
     if (c->head_out == out) {
         u32 k = CONN_HEAD - c->nhead < n ? CONN_HEAD - c->nhead : n;
+        if (c->nhead != c->total) k = 0;            /* full, or bytes are missing before these (head_cut) */
         memcpy(c->head + c->nhead, p, k);
         c->nhead += k;
         c->total += n;
@@ -109,6 +111,26 @@ static int is_broadcast(const u8 *sa)
     u16 fam = (u16)(sa[0] | sa[1] << 8);
     if (fam == 2) return (sa[4] & sa[5] & sa[6] & sa[7]) == 255 || (sa[4] >= 224 && sa[4] < 240);
     return (fam == 23 || fam == 10) && sa[8] == 0xff;
+}
+
+/* the request shown (message msg) may hold bytes that did not go out, and which ones is not certain: show none */
+static void head_drop(conn *c, u32 msg)
+{
+    if (c->head_out != 1 || c->n_out != msg) return;
+    c->nhead = c->total = 0;
+    c->head_out = -1;
+}
+
+/* n bytes of the request shown, from 'at', did not go out: what follows moves up */
+static void head_cut(conn *c, u32 at, u32 n)
+{
+    u32 end = at + n;
+    if (at < c->nhead) {
+        u32 rest = end < c->nhead ? c->nhead - end : 0;
+        memmove(c->head + at, c->head + end, rest);
+        c->nhead = at + rest;
+    }
+    c->total -= n;
 }
 
 static void unsure_drop(u32 k)
@@ -131,11 +153,12 @@ static void msg_kept(const conn *c, u32 msg)
 }
 
 /* a send was just added to c (fresh: it began a message); not_yet: its outcome is still to come */
-static void unsure_add(const conn *c, const ring_rec *r, u16 id, u32 n, int fresh, int not_yet)
+static void unsure_add(conn *c, const ring_rec *r, u16 id, u32 n, int fresh, int not_yet)
 {
     int kept = !fresh, slot = (int)(c - tab);
     u32 k;
     if (id && r->b == 0xffffffffu && r->a && (k = unsure_find(r->port, id)) < nwait) {  /* more of the same send */
+        if (c->total - n != wait_tab[k].at + wait_tab[k].bytes) wait_tab[k].split = 1;
         wait_tab[k].bytes += n;
         wait_tab[k].end = r->a + n;
         return;
@@ -154,14 +177,18 @@ static void unsure_add(const conn *c, const ring_rec *r, u16 id, u32 n, int fres
             wait_cap = cap;
         }
     }
-    if (!wait_cap) return;
-    if (nwait == wait_cap) unsure_drop(0);
+    if (!wait_cap) { head_drop(c, c->n_out); return; }
+    if (nwait == wait_cap) {                        /* given up: how it ended will not be known here */
+        if (wait_tab[0].slot >= 0) head_drop(&tab[wait_tab[0].slot], wait_tab[0].msg);
+        unsure_drop(0);
+    }
     for (k = 0; k < nwait; k++) if (wait_tab[k].slot == slot && wait_tab[k].msg == c->n_out) kept = wait_tab[k].kept;
     memset(&wait_tab[nwait], 0, sizeof *wait_tab);
     memcpy(wait_tab[nwait].port, r->port, 8);
     wait_tab[nwait].id = id; wait_tab[nwait].slot = slot; wait_tab[nwait].kept = kept;
     wait_tab[nwait].msg = c->n_out; wait_tab[nwait].bytes = n;
     wait_tab[nwait].end = r->a + n;
+    wait_tab[nwait].at = c->total - n;
     nwait++;
 }
 
@@ -180,9 +207,14 @@ static u32 unsure_end(const ring_rec *r, u16 id)
     c = &tab[u.slot];
     if (back < u.bytes) msg_kept(c, u.msg);
     c->b_out -= back < c->b_out ? back : c->b_out;
-    if (c->head_out == 1 && u.msg == c->n_out) {            /* the request shown */
-        c->total -= back < c->total ? back : c->total;
-        if (c->nhead > c->total) c->nhead = c->total;
+    if (back && c->head_out == 1 && u.msg == c->n_out) {    /* the request shown */
+        u32 at = u.at + u.bytes - back;
+        if (u.split || u.end != u.bytes || at + back > c->total) head_drop(c, u.msg);
+        else {
+            head_cut(c, at, back);
+            for (j = 0; j < nwait; j++)
+                if (wait_tab[j].slot == u.slot && wait_tab[j].msg == u.msg && wait_tab[j].at > at) wait_tab[j].at -= back;
+        }
     }
     if (back < u.bytes || u.kept || !u.bytes) return back;
     for (j = 0; j < nwait; j++) if (wait_tab[j].slot == u.slot && wait_tab[j].msg == u.msg) return back;
@@ -387,7 +419,7 @@ void conn_text(char *out, u32 cap, const conn *c)
     if (text) {
         for (i = first; i < end && k + 4 < cap; i++) out[k++] = c->head[i] == '\t' ? ' ' : (char)c->head[i];
         out[k] = 0;
-        if (i < end || (end == CONN_HEAD && c->total > end)) put(out, cap, "...");
+        if (i < end || (end == c->nhead && c->total > end)) put(out, cap, "...");
         return;
     }
     for (i = 0; i < c->nhead && i < 12 && k + 7 < cap; i++) {

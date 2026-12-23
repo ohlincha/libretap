@@ -24,7 +24,7 @@ cd "$t"
 python3 -I "$here/tests/fake_net_instrument.py" 5800 120 &
 sleep 1
 for prog in fakedevices.exe fakedevices64.exe; do
-  for what in "net 5800" usb; do
+  for what in "net 5800" usb reads; do
     echo "== $prog $what"
     "$WINE" Tick.exe /run "C:\\netusb\\$prog" $what &
     sleep 7
@@ -42,3 +42,4 @@ for d in "$t"/TickSessions/*/; do
     grep -vE '"kind":"(frame|input)"' "$d/events.jsonl" | cut -c1-230
     grep -E '"api-(net|usb)"' "$d/session.json" | cut -c1-200
 done
+python3 -I "$here/tests/check_reads.py" "$t/TickSessions" 2 && echo "READS OK" || { echo "READS FAILED"; exit 1; }

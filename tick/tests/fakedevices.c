@@ -185,12 +185,75 @@ static int usb(void)
     return 0;
 }
 
+/* ---- a program that calls ntdll itself ----
+ * NREADS reads of 16 bytes from a "device" (a pipe behind a name of its own), each waited for by event, then as many
+ * through a completion port.  The status block is never cleared, so every read ends as the one before; the buffer is wiped
+ * after each. */
+#define NREADS 100
+typedef struct { USHORT len, max; WCHAR *s; } nt_str;
+typedef struct { ULONG len; HANDLE root; nt_str *name; ULONG attr; PVOID sd, qos; } nt_oa;
+typedef struct { union { LONG st; PVOID p; } u; ULONG_PTR n; } nt_iosb;
+typedef LONG (NTAPI *NTLINK)(HANDLE *, ACCESS_MASK, nt_oa *, nt_str *);
+typedef LONG (NTAPI *NTREAD)(HANDLE, HANDLE, PVOID, PVOID, nt_iosb *, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+
+static void nt_name(nt_str *u, WCHAR *s) { u->s = s; u->len = (USHORT)(lstrlenW(s) * 2); u->max = (USHORT)(u->len + 2); }
+
+static int reads(void)
+{
+    static WCHAR ln[] = L"\\??\\TickTestReads", to[] = L"\\Device\\NamedPipe\\ticktestreads";
+    HMODULE nt = GetModuleHandleA("ntdll.dll");
+    NTLINK mklink = (NTLINK)(void *)GetProcAddress(nt, "NtCreateSymbolicLinkObject");
+    NTREAD rd = (NTREAD)(void *)GetProcAddress(nt, "NtReadFile");
+    HANDLE link = 0, ev = CreateEventA(0, FALSE, FALSE, 0);
+    nt_str a, b;
+    nt_oa oa;
+    char buf[16], msg[24], m[120];
+    int port, i, ok = 0, same = 0;
+    LONG st;
+    nt_name(&a, ln); nt_name(&b, to);
+    memset(&oa, 0, sizeof oa);
+    oa.len = sizeof oa; oa.name = &a; oa.attr = 0x40;
+    if ((st = mklink(&link, 0xf0001, &oa, &b)) < 0) { sprintf(m, "reads: no link %08lx", (unsigned long)st); logline(m); return 1; }
+    for (port = 0; port < 2; port++) {
+        HANDLE srv = CreateNamedPipeA("\\\\.\\pipe\\ticktestreads", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, 0);
+        HANDLE h = CreateFileA("\\\\.\\TickTestReads", GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
+        HANDLE cp = 0;
+        nt_iosb io;
+        DWORD n;
+        if (h == INVALID_HANDLE_VALUE) { sprintf(m, "reads: cannot open (%lu)", GetLastError()); logline(m); return 1; }
+        if (port) cp = CreateIoCompletionPort(h, 0, 1, 1);
+        memset(&io, 0, sizeof io);
+        for (i = 0; i < NREADS; i++) {
+            OVERLAPPED *o = 0;
+            ULONG_PTR key;
+            ULONG_PTR old = io.n;
+            sprintf(msg, "%s read %06d", port ? "port" : "wait", i);
+            st = rd(h, port ? 0 : ev, 0, port ? buf : 0, &io, buf, sizeof buf, 0, 0);
+            if (st == 0x103 && io.u.st == 0 && io.n == old) same++;
+            WriteFile(srv, msg, 16, &n, 0);
+            if (port) GetQueuedCompletionStatus(cp, &n, &key, &o, 5000);
+            else WaitForSingleObject(ev, 5000);
+            if (io.n == 16 && !memcmp(buf, msg, 16)) ok++;
+            memset(buf, '#', sizeof buf);
+            if (i % 10 == 9) Sleep(5);
+        }
+        CloseHandle(h);
+        CloseHandle(srv);
+        if (cp) CloseHandle(cp);
+    }
+    CloseHandle(link);
+    sprintf(m, "reads: %d of %d right, %d pending with the old outcome in place", ok, 2 * NREADS, same);
+    logline(m);
+    return ok != 2 * NREADS;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 4 && !strcmp(argv[1], "load")) return load(argv[2], argv[3][0] == 'b', atoi(argv[4]));
     if (argc > 2 && !strcmp(argv[1], "net")) return net(atoi(argv[2]));
     if (argc > 1 && !strcmp(argv[1], "usb")) return usb();
+    if (argc > 1 && !strcmp(argv[1], "reads")) return reads();
     if (argc > 3 && !strcmp(argv[1], "hold")) return hold(atoi(argv[2]), atoi(argv[3]), argc > 4 ? argv[4] : 0);
-    printf("usage: fakedevices net PORT | usb\n");
+    printf("usage: fakedevices net PORT | usb | reads\n");
     return 2;
 }

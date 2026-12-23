@@ -20,6 +20,7 @@
 #include "../src/rt.h"
 #include "../src/ring.h"
 #include "../src/devnames.h"
+#include "pend.h"
 
 #ifdef _WIN64
 #define MY_MACHINE IMAGE_FILE_MACHINE_AMD64     /* TickHook64.dll, for 64-bit programs */
@@ -276,7 +277,8 @@ static int parse_com(const char *n, char *port)
 /* ---------------- pending overlapped reads ---------------- */
 
 #define MAXOV 32
-static struct { OVERLAPPED *volatile ov; HANDLE h; void *buf; u32 req; char port[8]; } ovt[MAXOV];
+static struct { OVERLAPPED *volatile ov; HANDLE h; void *buf; u32 req, id; char port[8]; } ovt[MAXOV];
+static u32 ovt_ids;                     /* the same OVERLAPPED comes back: id says which use of it */
 
 static void ov_add(OVERLAPPED *ov, HANDLE h, void *buf, u32 req, const char *port)
 {
@@ -286,23 +288,36 @@ static void ov_add(OVERLAPPED *ov, HANDLE h, void *buf, u32 req, const char *por
         if (!ovt[i].ov || ovt[i].ov == ov) {
             ovt[i].h = h; ovt[i].buf = buf; ovt[i].req = req;
             for (j = 0; j < 8; j++) ovt[i].port[j] = port[j];
+            while (!(ovt[i].id = ++ovt_ids)) ;
             ovt[i].ov = ov;
             break;
         }
     unlock();
 }
 
-/* finished read on ov? log it (call 3 = GetOverlappedResult, 4 = noticed later) */
-static void ov_done(OVERLAPPED *ov, u32 n, u32 call)
+/* the read running on ov now; 0: none */
+static u32 ov_id(const OVERLAPPED *ov)
+{
+    int i;
+    u32 id = 0;
+    lock();
+    for (i = 0; i < MAXOV; i++) if (ov && ovt[i].ov == ov) { id = ovt[i].id; break; }
+    unlock();
+    return id;
+}
+
+/* the read 'id' on ov is finished: log it (call 3 = GetOverlappedResult, 4 = noticed later) */
+static void ov_done(OVERLAPPED *ov, u32 id, u32 n, u32 call)
 {
     int i;
     void *buf = 0;
     HANDLE h = 0;
     u32 req = 0;
     char port[8];
+    if (!id) return;
     lock();
     for (i = 0; i < MAXOV; i++)
-        if (ovt[i].ov == ov) {
+        if (ovt[i].ov == ov && ovt[i].id == id) {
             buf = ovt[i].buf; h = ovt[i].h; req = ovt[i].req;
             memcpy(port, ovt[i].port, 8);
             ovt[i].ov = 0;
@@ -368,7 +383,10 @@ static void after_create(HANDLE h, const char *name, u32 len, DWORD err, DWORD f
 }
 
 /* ---------------- hooks ---------------- */
-static void nov_done(LPWSAOVERLAPPED ov, u32 n);
+static u32 nov_find(LPWSAOVERLAPPED ov);
+static void nov_done(u32 id, u32 n);
+static u32 pend_find(const void *ev, const void *io);
+static void pend_told(u32 id, u32 call);
 
 static HANDLE WINAPI hk_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                     DWORD disp, DWORD flags, HANDLE tmpl)
@@ -402,7 +420,7 @@ static BOOL WINAPI hk_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVE
     BOOL r;
     DWORD err;
     int com = R && R->active && is_com(h, port);
-    if (com && ov) ov_done(ov, ov->Internal != 0x103 ? (u32)ov->InternalHigh : 0, 4);   /* reused ov */
+    if (com && ov) ov_done(ov, ov_id(ov), ov->Internal != 0x103 ? (u32)ov->InternalHigh : 0, 4);   /* reused ov */
     r = o_ReadFile(h, buf, n, got, ov);
     err = GetLastError();
     if (com) {
@@ -433,9 +451,12 @@ static BOOL WINAPI hk_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPO
 
 static BOOL WINAPI hk_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
 {
+    /* which use of ov the answer is about: once it is there, another thread may already have used ov again */
+    int on = R && R->active;
+    u32 a = on ? ov_id(ov) : 0, b = on ? nov_find((LPWSAOVERLAPPED)ov) : 0, c = on ? pend_find(0, ov) : 0;
     BOOL r = o_GetOverlappedResult(h, ov, n, wait);
     DWORD err = GetLastError();
-    if (r && R && R->active && n) { ov_done(ov, *n, 3); nov_done((LPWSAOVERLAPPED)ov, *n); }
+    if (r && n && (a || b || c) && R->active) { ov_done(ov, a, *n, 3); nov_done(b, *n); pend_told(c, 3); }
     SetLastError(err);
     return r;
 }
@@ -653,17 +674,10 @@ static int peek(const void *p, void *to, u32 n)
 /* ---- is it finished? ----
  * An OVERLAPPED or I/O status block belongs to the program: Tick only reads it, never marks it.  Before the call it may
  * still hold the outcome of an earlier use, so what was there (was) is kept in Tick's own table, and only another
- * outcome than that counts.  Winsock and kernel32 write STATUS_PENDING themselves before they ask the system. */
-#define IO_PENDING 0x103
+ * outcome than that counts (io_over, pend.h), unless the program is told of the end.  Winsock and kernel32 write STATUS_PENDING themselves before they ask the system. */
 static void io_snap(const void *io, ULONG_PTR was[2])
 {
     if (!io || !peek(io, was, 2 * sizeof *was)) { was[0] = IO_PENDING; was[1] = 0; }
-}
-static int io_over(const ULONG_PTR v[2], const ULONG_PTR was[2])
-{
-    if ((LONG)v[0] == IO_PENDING) return 0;
-    if ((LONG)was[0] == IO_PENDING) return 1;
-    return ((LONG)v[0] != (LONG)was[0] || v[1] != was[1]) && (v[1] || (LONG)v[0] < 0);    /* a count of 0 may be cleared first */
 }
 #define WS(r, call) do { ws_add(1); r = call; ws_add(-1); } while (0)
 static int nt_ok;                   /* serial/device/socket calls recorded at the system-call level */
@@ -909,14 +923,30 @@ static void sock_free(int e, SOCKET s)
     unlock();
 }
 
-static void nov_finish(int i, u32 id, u32 n);
+/* what is needed of an entry to look at the program's OVERLAPPED without the lock */
+typedef struct { LPWSAOVERLAPPED ov; PVOID ctx; SOCKET s; u32 id; int state, seen; u16 send; ULONG_PTR was[2]; } nov_snap;
 
-/* how many bytes the outcome v means for entry i; ~0: cannot be said */
-static u32 nov_count(int i, const ULONG_PTR v[2])
+static int nov_look(int i, nov_snap *c)
+{
+    if (!nov[i].ov) return 0;
+    lock();
+    c->ov = nov[i].ov; c->ctx = nov[i].ctx; c->s = nov[i].s; c->id = nov[i].id;
+    c->state = nov[i].state; c->seen = nov[i].seen; c->send = nov[i].send;
+    c->was[0] = nov[i].was[0]; c->was[1] = nov[i].was[1];
+    unlock();
+    return c->ov != 0;
+}
+/* entry i is still the one that was looked at (with the lock) */
+static int nov_same(int i, const nov_snap *c) { return nov[i].ov && nov[i].ov == c->ov && nov[i].id == c->id; }
+
+static void nov_finish(int i, const nov_snap *c, u32 n);
+
+/* how many bytes the outcome v means for an entry; ~0: cannot be said */
+static u32 nov_count(const nov_snap *c, const ULONG_PTR v[2])
 {
     LONG stt = (LONG)v[0];
     /* a send's OVERLAPPED may be gone and its memory used again: only what looks like an outcome counts */
-    if (nov[i].send && (stt == 0 ? !v[1] : (u32)stt >> 30 != 3 || v[1])) return 0xffffffffu;
+    if (c->send && (stt == 0 ? !v[1] : (u32)stt >> 30 != 3 || v[1])) return 0xffffffffu;
     return data_status(stt) ? (u32)v[1] : 0;
 }
 
@@ -926,12 +956,12 @@ static void nov_reuse(LPWSAOVERLAPPED ov)
     int i;
     ULONG_PTR v[2];
     if (nnov) for (i = 0; i < MAXNOV; i++) {
-        u32 id = nov[i].id;
-        if (nov[i].ov != ov) continue;
-        if (nov[i].state != NOV_CALL && peek(ov, v, sizeof v) && (LONG)v[0] != IO_PENDING) nov_finish(i, id, nov_count(i, v));
+        nov_snap c;
+        if (nov[i].ov != ov || !nov_look(i, &c) || c.ov != ov) continue;
+        if (c.state != NOV_CALL && peek(ov, v, sizeof v) && (LONG)v[0] != IO_PENDING) nov_finish(i, &c, nov_count(&c, v));
         lock();
-        if (nov[i].ov == ov && nov[i].id == id && !nov[i].busy) {       /* nobody can say how it ended */
-            if (!nov[i].send) __sync_fetch_and_add(&R->drops, 1);
+        if (nov_same(i, &c) && !nov[i].busy) {                          /* nobody can say how it ended */
+            if (!c.send) __sync_fetch_and_add(&R->drops, 1);
             nov[i].ov = 0;
             nnov--;
         }
@@ -944,7 +974,9 @@ static u32 nov_add(LPWSAOVERLAPPED ov, PVOID ctx, SOCKET s, LPWSABUF b, DWORD nb
 {
     int i, end = send ? MAXNOV : NOVRECV;
     u32 id = 0;
+    ULONG_PTR was[2];
     nov_reuse(ov);
+    io_snap(ov, was);
     lock();
     for (i = send ? NOVRECV : 0; i < end && nov[i].ov; i++) ;
     if (i < end) {
@@ -956,7 +988,7 @@ static u32 nov_add(LPWSAOVERLAPPED ov, PVOID ctx, SOCKET s, LPWSABUF b, DWORD nb
         while (!(id = (u32)__sync_add_and_fetch(&nov_ids, 1))) ;
         e->s = s; e->nb = nb; e->call = call; e->from = from; e->fromlen = fl;
         e->state = call == CALL_AFD_SEND || call == CALL_AFD_RECV ? NOV_SYS : NOV_CALL;
-        io_snap(ov, e->was);
+        e->was[0] = was[0]; e->was[1] = was[1];
         e->ctx = ctx; e->seen = 0; e->late = 0; e->send = send; e->asked = asked; e->id = id;
         __sync_synchronize();
         e->ov = ov;
@@ -976,15 +1008,16 @@ static void nov_seen(u32 id)
     unlock();
 }
 
-/* entry i, if it is still use 'id': record n bytes and free it.  A thread that finds another one copying waits for
+/* entry i, if it is still the one looked at: record n bytes and free it.  A thread that finds another one copying waits for
  * it (microseconds; at most some 10 ms), because the program reuses the buffer as soon as this returns; is the other
  * one still not ready, it is told that the rest of the buffer cannot be trusted.  n = ~0: not known (sends) */
-static void nov_finish(int i, u32 id, u32 n)
+static void nov_finish(int i, const nov_snap *was, u32 n)
 {
+    u32 id = was->id;
     int e, k;
     nov_entry c;
     lock();
-    if (nov[i].id != id || !nov[i].ov) { unlock(); return; }
+    if (!nov_same(i, was)) { unlock(); return; }
     if (nov[i].busy) {
         unlock();
         for (k = 0; k < 30 && nov[i].id == id && nov[i].busy; k++) Sleep(k < 20 ? 0 : 1);
@@ -1022,33 +1055,37 @@ static void nov_end(u32 id, const LPWSAOVERLAPPED io, const DWORD *got, u32 n)
     int i;
     if (id) for (i = 0; i < MAXNOV; i++)
         if (nov[i].ov && nov[i].id == id) {
+            nov_snap c;
             ULONG_PTR v[2];
             DWORD k;
+            if (!nov_look(i, &c) || c.id != id) return;
             if (got) n = peek(got, &k, sizeof k) ? k : 0;
             else if (io) n = peek(io, v, sizeof v) ? (u32)v[1] : 0;      /* gone meanwhile: then the entry is too */
-            nov_finish(i, id, n);
+            nov_finish(i, &c, n);
             return;
         }
 }
 
-/* the program was told that ov is finished, with n bytes */
-static void nov_done(LPWSAOVERLAPPED ov, u32 n)
+/* what is running on ov now; 0: nothing */
+static u32 nov_find(LPWSAOVERLAPPED ov)
 {
     int i;
-    for (i = 0; i < MAXNOV; i++) {
-        u32 id = nov[i].id;
-        if (nov[i].ov && (nov[i].ov == ov || nov[i].ctx == (PVOID)ov)) { nov_finish(i, id, n); return; }
-    }
+    nov_snap c;
+    if (ov && nnov) for (i = 0; i < MAXNOV; i++) if (nov[i].ov == ov && nov_look(i, &c) && c.ov == ov) return c.id;
+    return 0;
 }
 
+/* the program asked about the use 'id' and was told: finished, with n bytes */
+static void nov_done(u32 id, u32 n) { nov_end(id, 0, 0, n); }
+
 /* the socket is closed: forget what was still running */
-static void nov_drop(SOCKET s)
+static void nov_drop(SOCKET s, u32 upto)     /* upto: nov_ids before the close; a new socket may have the same number */
 {
     int i;
     if (!nnov) return;
     lock();
     for (i = 0; i < MAXNOV; i++)
-        if (nov[i].ov && nov[i].s == s) {
+        if (nov[i].ov && nov[i].s == s && id_upto(nov[i].id, upto)) {
             if (nov[i].busy) nov[i].late = 1;
             else { nov[i].ov = 0; nnov--; }
         }
@@ -1065,21 +1102,27 @@ static void nov_check(SOCKET s, int all)
     int i;
     if (!nnov) return;
     for (i = 0; i < MAXNOV; i++) {
-        u32 id = nov[i].id;
-        LPWSAOVERLAPPED ov = nov[i].ov;
+        nov_snap c;
         LONG stt;
         ULONG_PTR v[2];
-        if (!ov || (!all && nov[i].s != s) || (all == 2 && nov[i].state == NOV_CALL)) continue;
-        if (!peek(ov, v, sizeof v)) {                                   /* gone: nobody can say what became of it */
-            if (!nov[i].send) __sync_fetch_and_add(&R->drops, 1);
-            nov_finish(i, id, nov[i].send ? 0xffffffffu : 0);
+        if (!nov_look(i, &c) || (!all && c.s != s) || (all == 2 && c.state == NOV_CALL)) continue;
+        if (!peek(c.ov, v, sizeof v)) {                                   /* gone: nobody can say what became of it */
+            lock();
+            if (nov_same(i, &c) && !nov[i].busy && !c.send) __sync_fetch_and_add(&R->drops, 1);
+            unlock();
+            nov_finish(i, &c, c.send ? 0xffffffffu : 0);
             continue;
         }
         stt = (LONG)v[0];
-        if (!io_over(v, nov[i].was)) continue;
-        if (all == 2 && !nov[i].seen) { nov[i].seen = 1; continue; }
-        if (!peek(ov, v, sizeof v) || (LONG)v[0] != stt) continue;     /* the count is written before the status is seen */
-        nov_finish(i, id, nov_count(i, v));
+        if (!io_over(v, c.was)) continue;
+        if (all == 2 && !c.seen) {
+            lock();
+            if (nov_same(i, &c)) nov[i].seen = 1;
+            unlock();
+            continue;
+        }
+        if (!peek(c.ov, v, sizeof v) || (LONG)v[0] != stt) continue;     /* the count is written before the status is seen */
+        nov_finish(i, &c, nov_count(&c, v));
     }
 }
 
@@ -1219,9 +1262,10 @@ static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LP
 
 static BOOL WINAPI hk_WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED ov, LPDWORD n, BOOL wait, LPDWORD fl)
 {
+    u32 id = R && R->active ? nov_find(ov) : 0;      /* before the call: see hk_GetOverlappedResult */
     BOOL r = o_WSAGetOverlappedResult(s, ov, n, wait, fl);
     DWORD err = GetLastError();
-    if (r && n && R && R->active) nov_done(ov, *n);
+    if (r && n && id && R->active) nov_done(id, *n);
     SetLastError(err);
     return r;
 }
@@ -1242,18 +1286,20 @@ static int WINAPI hk_closesocket(SOCKET s)
 {
     int i, e = -1;
     int r;
+    u32 upto;
     DWORD err;
     if (nnov && R && R->active) nov_check(s, 0);          /* receives finished before the close */
     for (i = 0; i < MAXS; i++) if (st[i].s == s) { e = i; break; }
     if (e >= 0) st[e].need = 0;
     __sync_synchronize();
     resolve_wait(s);
+    upto = (u32)nov_ids;
     WS(r, o_closesocket(s));
     err = GetLastError();
     if (r != 0) { SetLastError(err); return r; }        /* still open (WSAEWOULDBLOCK) */
     if (e >= 0 && R && R->active) net_emit(REC_NET_CLOSE, e, CALL_CLOSESOCKET, 0, 0, 0, 0, 0, 0);
     if (e >= 0) sock_free(e, s);
-    nov_drop(s);                                        /* receives still pending end with the socket */
+    nov_drop(s, upto);                                      /* receives still pending end with the socket */
     for (i = 0; i < 16; i++) if (nonet[i].s == s) nonet[i].s = 0;
     SetLastError(err);
     return r;
@@ -1918,98 +1964,183 @@ static NTREMOVEIOCEX t_NtRemoveIoCompletionEx;
 static NTSTATUSTODOS p_RtlNtStatusToDosError;
 static u32 nt_hooked;               /* how many ntdll stubs were patched */
 
-/* reads still running: their I/O status block and buffer */
-#define MAXPEND 64
 static u32 dev_cap(HANDLE h, const char *port, const char *what, u32 n, u32 cap);
 #define DEV_CAP 32768u          /* DeviceIoControl: input + output must fit one record (RING_MAXREC) */
 #define DEV_CAP_RW 262144u      /* ReadFile / WriteFile (split into several records) */
 
-/* code: 0 a read; else a device's DeviceIoControl whose output arrives later (data from a card) */
-static struct { tk_iosb *volatile io; HANDLE h; void *buf; u32 req, code; char port[8];
-                ULONG_PTR was[2]; } pend[MAXPEND];      /* was: io_snap before the call */
-static volatile LONG npend;
-
-/* reused: the status block is about to be used again, so this read is over even when it ended just as the one before */
-static void pend_finish(int i, u32 call, int reused)
+/* Reads still running (pend.h).  The program's status block is looked at without the lock, then the entry is taken only if
+ * it is still the same use of it.  sure: over even when the block says the same as before the call, because the program was
+ * told so or uses the block again. */
+static void pend_finish(int i, const pend_entry *c, u32 call, int sure)
 {
-    tk_iosb *io = pend[i].io;
-    HANDLE h;
-    void *buf;
-    u32 req, n, code;
-    LONG st;
+    LONG st = -1;
+    u32 n = 0;
+    int ok;
     ULONG_PTR v[2];
-    char port[8];
-    if (!io) return;
-    if (!peek(io, v, sizeof v)) st = -1, n = 0;
-    else {
+    if (peek(c->io, v, sizeof v)) {
         st = (LONG)v[0];
-        if (st == ST_PENDING || (!reused && !io_over(v, pend[i].was))) return;
-        if (!peek(io, v, sizeof v) || (LONG)v[0] != st) return;     /* the count is written before the status is seen */
+        if (st == ST_PENDING || (!sure && !io_over(v, c->was))) return;
+        if (!peek(c->io, v, sizeof v) || (LONG)v[0] != st) return;  /* the count is written before the status is seen */
         n = (u32)v[1];
     }
     lock();
-    if (pend[i].io != io) { unlock(); return; }      /* another thread took it */
-    h = pend[i].h; buf = pend[i].buf; req = pend[i].req; code = pend[i].code;
-    memcpy(port, pend[i].port, 8);
-    pend[i].io = 0;
-    __sync_fetch_and_sub(&npend, 1);
+    ok = pend_claim(i, c);
     unlock();
-    if (!NT_OK(st) || !n || n > req) return;
-    if (code) {                                     /* a device's DeviceIoControl, finished later */
-        n = dev_cap(h, port, "DeviceIoControl output", n, DEV_CAP);
-        if (!IsBadReadPtr(buf, n)) emit(REC_IOCTL, h, port, code, 0, n, 0, 0, buf, n);
-    } else if (!IsBadReadPtr(buf, n)) {
-        if (port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
-        emit(REC_READ, h, port, req, 0, call, buf, n, 0, 0);
+    if (!ok || !NT_OK(st) || !n || n > c->req) return;
+    if (c->code) {                                  /* a device's DeviceIoControl, finished later */
+        n = dev_cap(c->h, c->port, "DeviceIoControl output", n, DEV_CAP);
+        if (!IsBadReadPtr(c->buf, n)) emit(REC_IOCTL, c->h, c->port, c->code, 0, n, 0, 0, c->buf, n);
+    } else if (!IsBadReadPtr(c->buf, n)) {
+        if (c->port[0] == 'u') n = dev_cap(c->h, c->port, "read", n, DEV_CAP_RW);
+        emit(REC_READ, c->h, c->port, c->req, 0, call, c->buf, n, 0, 0);
     }
+}
+
+static int pend_copy(int i, pend_entry *c)
+{
+    int ok;
+    if (!pend[i].io) return 0;
+    lock();
+    ok = pend_look(i, c);
+    unlock();
+    return ok;
 }
 
 static void pend_check(u32 call)
 {
     int i;
-    if (!npend) return;
-    for (i = 0; i < MAXPEND; i++) if (pend[i].io) pend_finish(i, call, 0);
+    pend_entry c;
+    if (npend) for (i = 0; i < MAXPEND; i++) if (pend_copy(i, &c) && c.state == PEND_RUN) pend_finish(i, &c, call, 0);
 }
 
 /* the same status block used again: what it held is finished (or abandoned) */
 static void pend_reuse(tk_iosb *io)
 {
     int i;
-    if (!npend) return;
-    for (i = 0; i < MAXPEND; i++)
-        if (pend[i].io == io) {
-            pend_finish(i, 4, 1);
+    pend_entry c;
+    if (npend) for (i = 0; i < MAXPEND; i++)
+        if (pend[i].io == io && pend_copy(i, &c) && c.io == io) {
+            pend_finish(i, &c, 4, 1);
             lock();
-            if (pend[i].io == io) { pend[i].io = 0; __sync_fetch_and_sub(&npend, 1); }
+            pend_claim(i, &c);
             unlock();
         }
 }
 
-static void pend_add(tk_iosb *io, HANDLE h, void *buf, u32 req, const char *port, u32 code,
-                     const ULONG_PTR was[2])
+/* the running operation that signals ev or has the status block io; asked before the program waits, because afterwards
+ * another thread may have started the next one with them */
+static u32 pend_find(const void *ev, const void *io)
+{
+    u32 id;
+    if (!npend || (!ev && !io)) return 0;
+    lock();
+    id = pend_of(ev, io);
+    unlock();
+    return id;
+}
+
+/* the program was told that operation 'id' is finished */
+static void pend_told(u32 id, u32 call)
 {
     int i;
+    pend_entry c;
+    if (!id || !npend) return;
     lock();
-    for (i = 0; i < MAXPEND; i++)
-        if (!pend[i].io) {
-            pend[i].h = h; pend[i].buf = buf; pend[i].req = req; pend[i].code = code;
-            pend[i].was[0] = was[0]; pend[i].was[1] = was[1];
-            memcpy(pend[i].port, port, 8);
-            __sync_synchronize();
-            pend[i].io = io;
-            __sync_fetch_and_add(&npend, 1);
-            break;
+    if ((i = pend_index(id)) >= 0) pend_look(i, &c);
+    unlock();
+    if (i >= 0) pend_finish(i, &c, call, 1);
+}
+
+/* a completion port handed out ctx with this outcome */
+static void pend_port(PVOID ctx, LONG status, ULONG_PTR n)
+{
+    int i;
+    pend_entry c;
+    ULONG_PTR v[2];
+    if (!ctx || !npend) return;
+    for (i = 0; i < MAXPEND; i++) {
+        if (pend[i].ctx != ctx || !pend_copy(i, &c) || c.ctx != ctx) continue;
+        if (!peek(c.io, v, sizeof v) || (LONG)v[0] != status || v[1] != n) continue;    /* the message is about something else */
+        if (c.state == PEND_CALL && c.code) {   /* its input is recorded when the call returns, then this */
+            lock();
+            if (pend[i].io == c.io && pend[i].id == c.id) {
+                if (pend[i].state == PEND_CALL) { pend[i].told = 1; c.id = 0; }
+            }
+            unlock();
+            if (!c.id) return;
         }
+        pend_finish(i, &c, 6, 1);
+        return;
+    }
+}
+
+static u32 pend_add(tk_iosb *io, HANDLE h, HANDLE ev, PVOID ctx, void *buf, u32 req, const char *port, u32 code,
+                    const ULONG_PTR was[2], int state)
+{
+    pend_entry e;
+    u32 id;
+    memset(&e, 0, sizeof e);
+    e.io = io; e.h = h; e.ev = ev; e.ctx = ctx; e.buf = buf; e.req = req; e.code = code; e.state = state;
+    e.was[0] = was[0]; e.was[1] = was[1];
+    memcpy(e.port, port, 8);
+    lock();
+    id = pend_put(&e);
+    unlock();
+    return id;
+}
+
+/* before the call, when the program can be told of the end by a completion port or an event: another thread may be told
+ * before the call returns */
+static u32 pend_before(tk_iosb *io, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, void *buf, u32 req, const char *port,
+                       u32 code, ULONG_PTR was[2])
+{
+    pend_reuse(io);
+    io_snap(io, was);
+    if (apc) ctx = 0;                                   /* then ctx is for the routine, not for a port */
+    return ev || ctx ? pend_add(io, h, ev, ctx, buf, req, port, code, was, PEND_CALL) : 0;
+}
+
+/* the call said "pending" */
+static void pend_after(u32 id, tk_iosb *io, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, void *buf, u32 req, const char *port,
+                       u32 code, const ULONG_PTR was[2])
+{
+    int i, told = 0;
+    if (!id) {
+        if (!pend_add(io, h, ev, apc ? 0 : ctx, buf, req, port, code, was, PEND_RUN)) __sync_fetch_and_add(&R->drops, 1);
+        return;
+    }
+    lock();
+    if ((i = pend_index(id)) >= 0) { pend[i].state = PEND_RUN; told = pend[i].told; }
+    unlock();
+    if (told) pend_told(id, 6);
+}
+
+/* the call has finished at once; 0: another thread was told first and has recorded the data */
+static int pend_now(u32 id)
+{
+    int i;
+    pend_entry c;
+    if (!id) return 1;
+    lock();
+    if ((i = pend_index(id)) >= 0) { pend_look(i, &c); pend_claim(i, &c); }
+    unlock();
+    return i >= 0;
+}
+
+/* a call Tick does not follow is about to use this event */
+static void pend_other_use(HANDLE ev)
+{
+    if (!ev || !npend) return;
+    lock();
+    pend_event_shared(ev);
     unlock();
 }
 
-static void pend_drop_handle(HANDLE h)
+static void pend_drop_handle(HANDLE h, u32 upto)
 {
-    int i;
     if (!npend) return;
     lock();
-    for (i = 0; i < MAXPEND; i++)
-        if (pend[i].io && pend[i].h == h) { pend[i].io = 0; __sync_fetch_and_sub(&npend, 1); }
+    pend_forget(h, upto);
     unlock();
 }
 
@@ -2134,6 +2265,7 @@ static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_io
 {
     char port[8];
     int ours = 0;
+    u32 id = 0;
     ULONG_PTR was[2] = {IO_PENDING, 0};
     LONG st;
     if (R && R->active) {
@@ -2141,7 +2273,7 @@ static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_io
         if (!tick_busy() && port_of(h, port)) {
             ours = 1;
             tick_in();
-            if (io) { pend_reuse(io); io_snap(io, was); }
+            if (io) id = pend_before(io, h, ev, apc, ctx, buf, len, port, 0, was);
             tick_out();
         }
         SetLastError(err);
@@ -2151,8 +2283,8 @@ static LONG NTAPI nh_NtReadFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_io
         DWORD err = GetLastError();
         tick_in();
         if (st == ST_PENDING) {
-            if (io) pend_add(io, h, buf, len, port, 0, was);
-        } else if (NT_OK(st) && io && !IsBadReadPtr(io, sizeof *io)) {
+            if (io) pend_after(id, io, h, ev, apc, ctx, buf, len, port, 0, was);
+        } else if (pend_now(id) && NT_OK(st) && io && !IsBadReadPtr(io, sizeof *io)) {
             u32 n = (u32)io->Information;
             if (n && n <= len && port[0] == 'u') n = dev_cap(h, port, "read", n, DEV_CAP_RW);
             if (n && n <= len && !IsBadReadPtr(buf, n)) emit(REC_READ, h, port, len, 0, 1, buf, n, 0, 0);
@@ -2172,6 +2304,7 @@ static LONG NTAPI nh_NtWriteFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_i
     if (R && R->active) {
         DWORD err = GetLastError();
         ours = !tick_busy() && port_of(h, port);
+        if (ours) pend_other_use(ev);
         SetLastError(err);
     }
     st = t_NtWriteFile(h, ev, apc, ctx, io, buf, len, off, key);
@@ -2368,6 +2501,7 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
 {
     char port[8];
     int ours = 0;
+    u32 id = 0;
     ULONG_PTR was[2] = {IO_PENDING, 0};
     LONG st;
     if (R && R->active && (code >> 16 == 1 || code >> 16 == 0x12)) {
@@ -2390,10 +2524,9 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
             }
             if (ours && port[0] == 'u' && out && nout && io) {
                 tick_in();                      /* a device's output may arrive later: see when it does */
-                pend_reuse(io);
-                io_snap(io, was);
+                id = pend_before(io, h, ev, apc, ctx, out, nout, port, code, was);
                 tick_out();
-            }
+            } else if (ours) pend_other_use(ev);
         }
         SetLastError(err);
     }
@@ -2403,14 +2536,15 @@ static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID
         tick_in();
         if (port[0] == 'u') {                                           /* a USB/vendor device */
             u32 ni = in && nin ? dev_cap(h, port, "DeviceIoControl input", nin, DEV_CAP) : 0;
-            u32 no = NT_OK(st) && st != ST_PENDING && out && io && !IsBadReadPtr(io, sizeof *io) &&
+            int mine = st == ST_PENDING || pend_now(id);
+            u32 no = mine && NT_OK(st) && st != ST_PENDING && out && io && !IsBadReadPtr(io, sizeof *io) &&
                      io->Information <= nout ? (u32)io->Information : 0;
             if (ni && IsBadReadPtr(in, ni)) ni = 0;
             if (no) no = dev_cap(h, port, "DeviceIoControl output", no, DEV_CAP);
             else if (nout > DEV_CAP) dev_cap(h, port, "DeviceIoControl output buffer", nout, DEV_CAP);
             if (no && IsBadReadPtr(out, no)) no = 0;
             emit(REC_IOCTL, h, port, code, ni, no, in, ni, out, no);
-            if (st == ST_PENDING && out && nout && io) pend_add(io, h, out, nout, port, code, was);
+            if (st == ST_PENDING && out && nout && io) pend_after(id, io, h, ev, apc, ctx, out, nout, port, code, was);
         } else serial_ioctl(h, port, code, in, nin, st);
         tick_out();
         SetLastError(err);
@@ -2422,6 +2556,7 @@ static LONG NTAPI nh_NtClose(HANDLE h)
 {
     char port[8];
     int ours = 0;
+    u32 upto;
     LONG st;
     if (R) {
         DWORD err = GetLastError();
@@ -2436,17 +2571,18 @@ static LONG NTAPI nh_NtClose(HANDLE h)
             sock_free(e, (SOCKET)h);
             __sync_synchronize();
             resolve_wait((SOCKET)h);
-            nov_drop((SOCKET)h);
+            nov_drop((SOCKET)h, (u32)nov_ids);
             tick_out();
         }
         SetLastError(err);
     }
+    upto = pend_ids;
     st = t_NtClose(h);
     if (ours) {
         DWORD err = GetLastError();
         int i;
         tick_in();
-        pend_drop_handle(h);
+        pend_drop_handle(h, upto);
         remove_handle(h);
         for (i = 0; i < 8; i++) if (lastdcb[i].h == h) lastdcb[i].h = 0;   /* handle values are reused */
         emit(REC_CLOSE, h, port, NT_OK(st), 0, 0, 0, 0, 0, 0);
@@ -2559,25 +2695,71 @@ static void after_wait(void)
     SetLastError(err);
 }
 
+/* the events of these operations were signalled: they are finished, whatever their status blocks said before */
+static void after_event(const u32 *id, u32 n)
+{
+    DWORD err = GetLastError();
+    if (R && R->active) {
+        tick_in();
+        while (n--) pend_told(*id++, 6);
+        tick_out();
+    }
+    SetLastError(err);
+}
+
 static LONG NTAPI nh_NtWaitForSingleObject(HANDLE h, BOOLEAN al, PLARGE_INTEGER to)
 {
-    LONG st = t_NtWaitForSingleObject(h, al, to);
+    u32 id = 0;
+    LONG st;
+    if (npend && R && R->active) {
+        DWORD err = GetLastError();
+        if (!tick_busy()) id = pend_find(h, 0);
+        SetLastError(err);
+    }
+    st = t_NtWaitForSingleObject(h, al, to);
+    if (id && st == 0) after_event(&id, 1);
     after_wait();
     return st;
 }
 
 static LONG NTAPI nh_NtWaitForMultipleObjects(ULONG n, HANDLE *hs, int type, BOOLEAN al, PLARGE_INTEGER to)
 {
-    LONG st = t_NtWaitForMultipleObjects(n, hs, type, al, to);
+    u32 id[64], i, any = 0;
+    LONG st;
+    if (npend && n && n <= 64 && R && R->active) {
+        DWORD err = GetLastError();
+        HANDLE h[64];
+        if (!tick_busy() && peek(hs, h, n * (u32)sizeof *h)) for (i = 0; i < n; i++) any |= id[i] = pend_find(h[i], 0);
+        SetLastError(err);
+    }
+    st = t_NtWaitForMultipleObjects(n, hs, type, al, to);
+    if (any && st >= 0 && (ULONG)st < n) {
+        if (type == 0) after_event(id, n);              /* WaitAll */
+        else after_event(id + st, 1);
+    }
     after_wait();
     return st;
 }
 
-/* a socket receive Tick saw pending, taken from a completion port (WinINet, the thread pool): its bytes are in the
- * program's buffer now, before the program has looked at them */
-static void nov_port(PVOID ov, LONG status, ULONG_PTR n)
+/* taken from a completion port (WinINet, the thread pool): the bytes are in the program's buffer now, before the program
+ * has looked at them.  Only an entry whose status block says the same as the message is meant */
+static void io_port(PVOID ctx, LONG status, ULONG_PTR n)
 {
-    if (ov && nnov && R && R->active) nov_done((LPWSAOVERLAPPED)ov, data_status(status) ? (u32)n : 0);
+    int i, at = -1;
+    nov_snap c, hit;
+    ULONG_PTR v[2];
+    if (!ctx || !R || !R->active || tick_busy()) return;
+    tick_in();
+    pend_port(ctx, status, n);
+    if (nnov) for (i = 0; i < MAXNOV; i++) {
+        if (nov[i].ctx != ctx || !nov_look(i, &c) || c.ctx != ctx) continue;
+        if (!peek(c.ov, v, sizeof v) || (LONG)v[0] != status || (u32)v[1] != (u32)n) continue;
+        if (at >= 0) { at = -1; break; }                /* two that fit: nov_check decides */
+        at = i;
+        hit = c;
+    }
+    if (at >= 0) nov_finish(at, &hit, data_status(status) ? (u32)n : 0);
+    tick_out();
 }
 
 typedef struct { PVOID key, ctx; ULONG_PTR status, info; } tk_ioc_info;     /* FILE_IO_COMPLETION_INFORMATION */
@@ -2586,7 +2768,7 @@ static LONG NTAPI nh_NtRemoveIoCompletion(HANDLE port, PVOID *key, PVOID *ctx, t
 {
     LONG st = t_NtRemoveIoCompletion(port, key, ctx, io, to);
     DWORD err = GetLastError();
-    if (st == 0 && nnov && ctx && io) nov_port(*ctx, io->u.Status, io->Information);
+    if (st == 0 && (nnov || npend) && ctx && io) io_port(*ctx, io->u.Status, io->Information);
     SetLastError(err);
     after_wait();
     return st;
@@ -2596,10 +2778,10 @@ static LONG NTAPI nh_NtRemoveIoCompletionEx(HANDLE port, PVOID info, ULONG n, PU
 {
     LONG st = t_NtRemoveIoCompletionEx(port, info, n, got, to, al);
     DWORD err = GetLastError();
-    if (st == 0 && nnov && info && got) {
+    if (st == 0 && (nnov || npend) && info && got) {
         tk_ioc_info *e = (tk_ioc_info *)info;
         ULONG i;
-        for (i = 0; i < *got && i < n; i++) nov_port(e[i].ctx, (LONG)e[i].status, e[i].info);
+        for (i = 0; i < *got && i < n; i++) io_port(e[i].ctx, (LONG)e[i].status, e[i].info);
     }
     SetLastError(err);
     after_wait();

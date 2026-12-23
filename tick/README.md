@@ -282,7 +282,10 @@ options: --gui  --dir DIR  --interval MS  --full-every N  --no-screen  --no-titl
   requests is treated as a serial port however it was opened. Reads that finish later (overlapped I/O through
   events, I/O completion ports as .NET uses them, completion routines) are recorded when the program learns about
   them, right after `NtWaitForSingleObject`, `NtWaitForMultipleObjects`, `NtRemoveIoCompletion(Ex)` return, and
-  by a 1 ms poller otherwise. When attaching, a separate thread looks for serial ports the program opened before.
+  by a 1 ms poller otherwise. A program that calls `NtReadFile`/`NtDeviceIoControlFile` itself, leaves the old outcome
+  in the status block and gets the same one again is recorded when it is told so (its event, a completion port,
+  `GetOverlappedResult`); where Tick sees no such notice, that data is only found when the block is used again, and is
+  missing or wrong if the program has cleared the block or changed the buffer before. When attaching, a separate thread looks for serial ports the program opened before.
   The first status line of a session says what was hooked ("system-call hooks on (9 ntdll stubs)").
   TLS: see *TLS* above (`hook/tickhook.c`, section "TLS"); a per-thread depth counter makes calls nested inside
   another OpenSSL call (an export calling through a protocol table, SSLv23 handing over to TLS 1.x) count once.
