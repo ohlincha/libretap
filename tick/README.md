@@ -41,6 +41,13 @@ the hooking itself; ask whoever runs the PC to allow that file (by hash), or use
 loaded into other programs). A USB stick that went through other PCs can carry real malware: copy Tick from the
 release, not from an old stick.
 
+
+**Tick 0.9.8, network programs built with .NET** (WCF and others that fetch Windows' network functions themselves): their
+traffic is now recorded at the system call, also when Tick comes after the program was started. Not recorded: Windows'
+registered I/O (RIO), `TransmitFile`/`TransmitPackets`, `WSASendMsg`/`WSARecvMsg`; the sender's address of unconnected UDP. If the
+window still says *Nothing seen yet from NAME.EXE* after two minutes, Tick cannot see the data: record the network itself
+(a switch with port mirroring and Wireshark) or, for a serial port, use a serial tap.
+
 ## Use
 
 1. Copy `Tick.exe` to a USB stick (or any folder) and double-click it on the instrument PC. Get it from the
