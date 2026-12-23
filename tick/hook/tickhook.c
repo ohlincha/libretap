@@ -549,6 +549,7 @@ static BOOL WINAPI hk_CloseHandle(HANDLE h)
 }
 
 static void scan_modules(void);
+static void resolve_originals(void);
 static FARPROC WINAPI hk_GetProcAddress(HMODULE m, LPCSTR name);
 
 static void after_load(HMODULE m)
@@ -627,7 +628,15 @@ static GETNAME_ o_getsockname, o_getpeername;     /* used, not hooked */
 static GETSOCKOPT_ o_getsockopt;
 
 #define MAXS 128
-static struct { volatile SOCKET s; char port[8]; tick_net info; } st[MAXS];
+static struct { volatile SOCKET s; char port[8]; tick_net info; volatile LONG need; } st[MAXS];
+static volatile LONG nst;                /* entries in st[] (never less than there are) */
+
+/* Winsock calls Tick records in its wrappers: the system calls they make are not recorded again */
+static DWORD ws_depth = TLS_OUT_OF_INDEXES;
+static int ws_quiet(void) { return ws_depth == TLS_OUT_OF_INDEXES || TlsGetValue(ws_depth) != 0; }
+static void ws_add(int d) { if (ws_depth != TLS_OUT_OF_INDEXES) TlsSetValue(ws_depth, (LPVOID)((UINT_PTR)TlsGetValue(ws_depth) + (UINT_PTR)(INT_PTR)d)); }
+#define WS(r, call) do { ws_add(1); r = call; ws_add(-1); } while (0)
+static int nt_ok;                   /* serial/device/socket calls recorded at the system-call level */
 static struct { volatile SOCKET s; } nonet[16];
 static volatile LONG net_counter;
 /* the socket each thread used last (a hint for TLS connections whose socket OpenSSL does not know) */
@@ -674,6 +683,8 @@ static int sock_entry(SOCKET s, const struct sockaddr *remote_hint, int hint_len
             st[i].port[j] = 0;
             st[i].info.proto = type == SOCK_DGRAM ? 17 : 6;
             for (k = 0; k < 28; k++) { st[i].info.local[k] = la[k]; st[i].info.remote[k] = ra[k]; }
+            st[i].need = 0;
+            __sync_fetch_and_add(&nst, 1);
             __sync_synchronize();
             st[i].s = s;
             break;
@@ -753,8 +764,10 @@ static SOCKET WINAPI hk_accept(SOCKET s, struct sockaddr *a, int *n)
 
 static int WINAPI hk_send(SOCKET s, const char *buf, int n, int fl)
 {
-    int r = o_send(s, buf, n, fl);
-    DWORD err = GetLastError();
+    int r;
+    DWORD err;
+    WS(r, o_send(s, buf, n, fl));
+    err = GetLastError();
     int e;
     if (n > 0 && R && R->active && (e = sock_entry(s, 0, 0)) >= 0 && !IsBadReadPtr(buf, (UINT_PTR)n))
         net_emit(REC_NET_SEND, e, CALL_SEND, (u32)n, r < 0 ? 0 : (u32)r, 0, 0, buf, (u32)n);
@@ -764,8 +777,10 @@ static int WINAPI hk_send(SOCKET s, const char *buf, int n, int fl)
 
 static int WINAPI hk_recv(SOCKET s, char *buf, int n, int fl)
 {
-    int r = o_recv(s, buf, n, fl);
-    DWORD err = GetLastError();
+    int r;
+    DWORD err;
+    WS(r, o_recv(s, buf, n, fl));
+    err = GetLastError();
     int e;
     if (r > 0 && R && R->active && (e = sock_entry(s, 0, 0)) >= 0)
         net_emit(REC_NET_RECV, e, CALL_RECV, (u32)n, 0, 0, 0, buf, (u32)r);
@@ -775,8 +790,10 @@ static int WINAPI hk_recv(SOCKET s, char *buf, int n, int fl)
 
 static int WINAPI hk_sendto(SOCKET s, const char *buf, int n, int fl, const struct sockaddr *to, int tl)
 {
-    int r = o_sendto(s, buf, n, fl, to, tl);
-    DWORD err = GetLastError();
+    int r;
+    DWORD err;
+    WS(r, o_sendto(s, buf, n, fl, to, tl));
+    err = GetLastError();
     int e;
     if (n > 0 && R && R->active && (e = sock_entry(s, to, tl)) >= 0 && !IsBadReadPtr(buf, (UINT_PTR)n))
         net_emit(REC_NET_SEND, e, CALL_SENDTO, (u32)n, r < 0 ? 0 : (u32)r, to, tl, buf, (u32)n);
@@ -786,8 +803,10 @@ static int WINAPI hk_sendto(SOCKET s, const char *buf, int n, int fl, const stru
 
 static int WINAPI hk_recvfrom(SOCKET s, char *buf, int n, int fl, struct sockaddr *from, int *fl2)
 {
-    int r = o_recvfrom(s, buf, n, fl, from, fl2);
-    DWORD err = GetLastError();
+    int r;
+    DWORD err;
+    WS(r, o_recvfrom(s, buf, n, fl, from, fl2));
+    err = GetLastError();
     int e;
     if (r > 0 && R && R->active && (e = sock_entry(s, 0, 0)) >= 0)
         net_emit(REC_NET_RECV, e, CALL_RECVFROM, (u32)n, 0, from, from && fl2 ? *fl2 : 0, buf, (u32)r);
@@ -795,81 +814,162 @@ static int WINAPI hk_recvfrom(SOCKET s, char *buf, int n, int fl, struct sockadd
     return r;
 }
 
-/* overlapped WSARecv/WSARecvFrom still pending */
-#define MAXNOV 32
-#define NOVB 4
+/* receives still running: overlapped WSARecv/WSARecvFrom, and every receive seen at the system call */
+#define MAXNOV 256
+#define NOVB 16
 /* the WSABUF array itself may be gone once WSARecv returns (it often lives on the caller's stack): its entries are
- * copied; the buffers they point to stay the program's until the receive is finished */
-typedef struct { LPWSAOVERLAPPED volatile ov; SOCKET s; WSABUF b[NOVB]; DWORD nb; u32 call; struct sockaddr *from; LPINT fromlen; } nov_entry;
+ * copied; the buffers they point to stay the program's until the receive is finished.  ov: the OVERLAPPED or I/O
+ * status block (both start with status and byte count); ctx: what a completion port hands out for it */
+typedef struct {
+    LPWSAOVERLAPPED volatile ov;
+    PVOID ctx;
+    volatile u32 id;            /* which use of this entry: the same OVERLAPPED comes back again and again */
+    volatile int busy, seen;    /* busy: a thread is copying its bytes now */
+    SOCKET s; WSABUF b[NOVB]; DWORD nb; u32 call; struct sockaddr *from; LPINT fromlen;
+} nov_entry;
 static nov_entry nov[MAXNOV];
 
 static volatile LONG nnov;               /* entries in nov[] */
+static volatile LONG nov_ids;
 
-static void nov_add(LPWSAOVERLAPPED ov, SOCKET s, LPWSABUF b, DWORD nb, u32 call, struct sockaddr *from, LPINT fl)
+static int data_status(LONG s) { return s >= 0 || s == (LONG)0x80000005; }   /* also a datagram cut short */
+
+static int find_sock(SOCKET s)
 {
     int i;
+    if (nst) for (i = 0; i < MAXS; i++) if (st[i].s == s) return i;
+    return -1;
+}
+
+static void sock_free(int e, SOCKET s)
+{
     lock();
-    for (i = 0; i < MAXNOV; i++)
-        if (!nov[i].ov || nov[i].ov == ov) {
-            DWORD k;
-            if (!nov[i].ov) nnov++;
-            if (nb > NOVB) nb = NOVB;
-            for (k = 0; k < nb; k++) nov[i].b[k] = b[k];
-            nov[i].s = s; nov[i].nb = nb; nov[i].call = call; nov[i].from = from; nov[i].fromlen = fl;
-            nov[i].ov = ov;
-            break;
-        }
+    if (st[e].s == s) { st[e].s = 0; __sync_fetch_and_sub(&nst, 1); }
     unlock();
 }
 
-/* a pending receive finished with n bytes: the WSABUF array must still be valid (it usually is) */
-static void nov_done(LPWSAOVERLAPPED ov, u32 n)
+static u32 nov_add(LPWSAOVERLAPPED ov, PVOID ctx, SOCKET s, LPWSABUF b, DWORD nb, u32 call, struct sockaddr *from, LPINT fl)
 {
-    int i, e;
+    int i, at = -1;
+    u32 id = 0;
+    lock();
+    for (i = 0; i < MAXNOV; i++) {
+        if (nov[i].ov == ov && !nov[i].busy) { at = i; break; }
+        if (at < 0 && !nov[i].ov) at = i;
+    }
+    if (at >= 0) {
+        DWORD k;
+        nov_entry *e = &nov[at];
+        if (!e->ov) nnov++;
+        if (nb > NOVB) { nb = NOVB; __sync_fetch_and_add(&R->drops, 1); }
+        for (k = 0; k < nb; k++) e->b[k] = b[k];
+        while (!(id = (u32)__sync_add_and_fetch(&nov_ids, 1))) ;
+        e->s = s; e->nb = nb; e->call = call; e->from = from; e->fromlen = fl;
+        e->ctx = ctx; e->seen = 0; e->id = id;
+        __sync_synchronize();
+        e->ov = ov;
+    } else __sync_fetch_and_add(&R->drops, 1);          /* its data will be missing: say so */
+    unlock();
+    return id;
+}
+
+/* entry i, if it is still use 'id': record n bytes and free it.  A thread that finds another one copying waits for
+ * it (microseconds; at most some 10 ms), because the program reuses the buffer as soon as this returns */
+static void nov_finish(int i, u32 id, u32 n)
+{
+    int e, k;
     nov_entry c;
     lock();
-    for (i = 0; i < MAXNOV; i++) if (nov[i].ov == ov) break;
-    if (i == MAXNOV) { unlock(); return; }
+    if (nov[i].id != id || !nov[i].ov) { unlock(); return; }
+    if (nov[i].busy) {
+        unlock();
+        for (k = 0; k < 30 && nov[i].id == id && nov[i].busy; k++) Sleep(k < 20 ? 0 : 1);
+        return;
+    }
+    nov[i].busy = 1;
     c = nov[i];
-    nov[i].ov = 0;
-    nnov--;
     unlock();
-    if (n && (e = sock_entry(c.s, 0, 0)) >= 0)
+    if (n && (e = find_sock(c.s)) >= 0)
         net_emit_bufs(REC_NET_RECV, e, c.call, c.b, c.nb, n, 0, c.from,
                       c.from && c.fromlen && !IsBadReadPtr(c.fromlen, 4) ? *c.fromlen : 0);
+    lock();
+    nov[i].ov = 0;
+    nov[i].busy = 0;
+    nnov--;
+    unlock();
+}
+
+/* the use 'id' has ended with its call: n bytes, or as many as io says (read only while the entry is there) */
+static void nov_end(u32 id, const LPWSAOVERLAPPED io, u32 n)
+{
+    int i;
+    for (i = 0; i < MAXNOV; i++)
+        if (nov[i].ov && nov[i].id == id) {
+            if (io) n = IsBadReadPtr(io, 2 * sizeof(ULONG_PTR)) ? 0 : (u32)io->InternalHigh;
+            nov_finish(i, id, n);
+            return;
+        }
+}
+
+/* the program was told that ov is finished, with n bytes */
+static void nov_done(LPWSAOVERLAPPED ov, u32 n)
+{
+    int i;
+    for (i = 0; i < MAXNOV; i++) {
+        u32 id = nov[i].id;
+        if (nov[i].ov && (nov[i].ov == ov || nov[i].ctx == (PVOID)ov)) { nov_finish(i, id, n); return; }
+    }
+}
+
+/* the socket is closed: forget what was still running */
+static void nov_drop(SOCKET s)
+{
+    int i;
+    if (!nnov) return;
+    lock();
+    for (i = 0; i < MAXNOV; i++) if (nov[i].ov && !nov[i].busy && nov[i].s == s) { nov[i].ov = 0; nnov--; }
+    unlock();
 }
 
 /* Receives that finished without the program asking WSAGetOverlappedResult: WinINet (http:// pages through
  * Windows) and others learn about them from an I/O completion port or the thread pool, inside Windows.  The
- * OVERLAPPED then no longer says STATUS_PENDING and holds the byte count.  Checked by the 1 ms poller, and for a
- * socket just before the program receives on it again or closes it (so its buffer still holds those bytes). */
+ * OVERLAPPED then no longer says STATUS_PENDING and holds the byte count.  Checked after the program's waits, for a
+ * socket just before the program receives on it again or closes it (so its buffer still holds those bytes), and by
+ * the 1 ms poller (all = 2), which leaves an entry one round to the thread that is being told. */
 static void nov_check(SOCKET s, int all)
 {
     int i;
     if (!nnov) return;
     for (i = 0; i < MAXNOV; i++) {
+        u32 id = nov[i].id;
         LPWSAOVERLAPPED ov = nov[i].ov;
-        ULONG_PTR st, n;
+        LONG stt;
+        u32 n;
         if (!ov || (!all && nov[i].s != s)) continue;
-        if (IsBadReadPtr(ov, sizeof *ov)) { nov_done(ov, 0); continue; }
-        st = ov->Internal;
-        if (st == 0x103) continue;                  /* STATUS_PENDING */
-        n = ov->InternalHigh;
-        nov_done(ov, st == 0 ? (u32)n : 0);
+        if (IsBadReadPtr(ov, 2 * sizeof(ULONG_PTR))) { nov_finish(i, id, 0); continue; }
+        stt = (LONG)ov->Internal;
+        if (stt == 0x103) continue;                 /* STATUS_PENDING */
+        if (all == 2 && !nov[i].seen) { nov[i].seen = 1; continue; }
+        __sync_synchronize();
+        n = (u32)ov->InternalHigh;
+        nov_finish(i, id, data_status(stt) ? n : 0);
     }
 }
 
 static int WINAPI hk_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, LPWSAOVERLAPPED ov,
                              LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r = o_WSASend(s, b, nb, sent, fl, ov, cr);
-    DWORD err = GetLastError();
-    int e;
-    if (R && R->active && b && nb && (e = sock_entry(s, 0, 0)) >= 0) {
-        u32 total = 0, k;
+    int r, e = -1;
+    u32 total = 0, k;
+    DWORD err;
+    if (cr && nt_ok) return o_WSASend(s, b, nb, sent, fl, ov, cr);     /* recorded at the system call */
+    if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && (e = sock_entry(s, 0, 0)) >= 0)
         for (k = 0; k < nb; k++) total += b[k].len;
-        net_emit_bufs(REC_NET_SEND, e, CALL_WSASEND, b, nb, total, r == 0 && sent ? *sent : 0xffffffffu, 0, 0);
-    }
+    /* overlapped: another thread may see it finish and reuse the buffers before the call returns */
+    if (e >= 0 && ov) net_emit_bufs(REC_NET_SEND, e, CALL_WSASEND, b, nb, total, 0xffffffffu, 0, 0);
+    WS(r, o_WSASend(s, b, nb, sent, fl, ov, cr));
+    err = GetLastError();
+    if (e >= 0 && !ov) net_emit_bufs(REC_NET_SEND, e, CALL_WSASEND, b, nb, total, r != 0 ? 0 : sent ? *sent : 0xffffffffu, 0, 0);
     SetLastError(err);
     return r;
 }
@@ -877,14 +977,17 @@ static int WINAPI hk_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD
 static int WINAPI hk_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, const struct sockaddr *to,
                                int tl, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r = o_WSASendTo(s, b, nb, sent, fl, to, tl, ov, cr);
-    DWORD err = GetLastError();
-    int e;
-    if (R && R->active && b && nb && (e = sock_entry(s, to, tl)) >= 0) {
-        u32 total = 0, k;
+    int r, e = -1;
+    u32 total = 0, k;
+    DWORD err;
+    if (cr && nt_ok) return o_WSASendTo(s, b, nb, sent, fl, to, tl, ov, cr);     /* recorded at the system call */
+    if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && (e = sock_entry(s, to, tl)) >= 0)
         for (k = 0; k < nb; k++) total += b[k].len;
-        net_emit_bufs(REC_NET_SEND, e, CALL_WSASENDTO, b, nb, total, r == 0 && sent ? *sent : 0xffffffffu, to, tl);
-    }
+    /* overlapped: another thread may see it finish and reuse the buffers before the call returns */
+    if (e >= 0 && ov) net_emit_bufs(REC_NET_SEND, e, CALL_WSASENDTO, b, nb, total, 0xffffffffu, to, tl);
+    WS(r, o_WSASendTo(s, b, nb, sent, fl, to, tl, ov, cr));
+    err = GetLastError();
+    if (e >= 0 && !ov) net_emit_bufs(REC_NET_SEND, e, CALL_WSASENDTO, b, nb, total, r != 0 ? 0 : sent ? *sent : 0xffffffffu, to, tl);
     SetLastError(err);
     return r;
 }
@@ -892,16 +995,20 @@ static int WINAPI hk_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWO
 static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, LPWSAOVERLAPPED ov,
                              LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r;
+    int r, e = -1;
+    u32 id = 0;
+    DWORD err;
     if (nnov && R && R->active) nov_check(s, 0);
-    r = o_WSARecv(s, b, nb, got, fl, ov, cr);
-    DWORD err = GetLastError();
-    int e;
-    if (R && R->active && b && nb && (e = sock_entry(s, 0, 0)) >= 0) {
-        if (r == 0 && got && *got) net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, *got, 0, 0, 0);
-        else if (((r != 0 && err == WSA_IO_PENDING) || (r == 0 && !got)) && ov && !cr)  /* count still to come */
-            nov_add(ov, s, b, nb, CALL_WSARECV, 0, 0);
-    }
+    if (cr && nt_ok) return o_WSARecv(s, b, nb, got, fl, ov, cr);     /* recorded at the system call */
+    if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr) id = nov_add(ov, ov, s, b, nb, CALL_WSARECV, 0, 0);
+    WS(r, o_WSARecv(s, b, nb, got, fl, ov, cr));
+    err = GetLastError();
+    if (id) {       /* noted before the call: another thread may see it finish before the call returns */
+        if (r != 0 && err != WSA_IO_PENDING) nov_end(id, 0, 0);
+        else if (r == 0 && got) nov_end(id, 0, *got);
+    } else if (e >= 0 && r == 0 && got && *got)
+        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECV, b, nb, *got, 0, 0, 0);
     SetLastError(err);
     return r;
 }
@@ -909,17 +1016,20 @@ static int WINAPI hk_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWOR
 static int WINAPI hk_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, struct sockaddr *from,
                                  LPINT fromlen, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    int r;
+    int r, e = -1;
+    u32 id = 0;
+    DWORD err;
     if (nnov && R && R->active) nov_check(s, 0);
-    r = o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);
-    DWORD err = GetLastError();
-    int e;
-    if (R && R->active && b && nb && (e = sock_entry(s, 0, 0)) >= 0) {
-        if (r == 0 && got && *got)
-            net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, *got, 0, from, from && fromlen ? *fromlen : 0);
-        else if (((r != 0 && err == WSA_IO_PENDING) || (r == 0 && !got)) && ov && !cr)
-            nov_add(ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
-    }
+    if (cr && nt_ok) return o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr);     /* recorded at the system call */
+    if (R && R->active && b && nb && !IsBadReadPtr(b, nb * sizeof *b) && !(fl && (*fl & MSG_PEEK)) &&
+        (e = sock_entry(s, 0, 0)) >= 0 && ov && !cr) id = nov_add(ov, ov, s, b, nb, CALL_WSARECVFROM, from, fromlen);
+    WS(r, o_WSARecvFrom(s, b, nb, got, fl, from, fromlen, ov, cr));
+    err = GetLastError();
+    if (id) {       /* noted before the call: another thread may see it finish before the call returns */
+        if (r != 0 && err != WSA_IO_PENDING) nov_end(id, 0, 0);
+        else if (r == 0 && got) nov_end(id, 0, *got);
+    } else if (e >= 0 && r == 0 && got && *got)
+        net_emit_bufs(REC_NET_RECV, e, CALL_WSARECVFROM, b, nb, *got, 0, from, from && fromlen ? *fromlen : 0);
     SetLastError(err);
     return r;
 }
@@ -941,14 +1051,10 @@ static int WINAPI hk_closesocket(SOCKET s)
     if (nnov && R && R->active) nov_check(s, 0);          /* receives finished before the close */
     for (i = 0; i < MAXS; i++) if (st[i].s == s) { e = i; break; }
     if (e >= 0 && R && R->active) net_emit(REC_NET_CLOSE, e, CALL_CLOSESOCKET, 0, 0, 0, 0, 0, 0);
-    r = o_closesocket(s);
+    WS(r, o_closesocket(s));
     err = GetLastError();
-    if (e >= 0) { lock(); st[e].s = 0; unlock(); }
-    if (nnov) {                                         /* receives still pending end with the socket */
-        lock();
-        for (i = 0; i < MAXNOV; i++) if (nov[i].ov && nov[i].s == s) { nov[i].ov = 0; nnov--; }
-        unlock();
-    }
+    if (e >= 0) sock_free(e, s);
+    nov_drop(s);                                        /* receives still pending end with the socket */
     for (i = 0; i < 16; i++) if (nonet[i].s == s) nonet[i].s = 0;
     SetLastError(err);
     return r;
@@ -1611,7 +1717,6 @@ static NTWAITN t_NtWaitForMultipleObjects;
 static NTREMOVEIOC t_NtRemoveIoCompletion;
 static NTREMOVEIOCEX t_NtRemoveIoCompletionEx;
 static NTSTATUSTODOS p_RtlNtStatusToDosError;
-static int nt_ok;                   /* serial/device calls recorded at the system-call level */
 static u32 nt_hooked;               /* how many ntdll stubs were patched */
 
 /* reads still running: their I/O status block and buffer */
@@ -1915,12 +2020,167 @@ static void serial_ioctl(HANDLE h, const char *port, ULONG code, PVOID in, ULONG
     }
 }
 
+/* ---- sockets at the system-call level ----
+ * .NET (WCF) and other run-time linked programs fetch Winsock's functions themselves, often before Tick comes, so no
+ * import slot leads to Tick.  All of them end in NtDeviceIoControlFile with these codes of Windows' socket driver.
+ * No Winsock function may be called from here (the caller may hold Winsock's locks): the poller looks up the addresses. */
+#define AFD_RECV 0x12017u
+#define AFD_RECV_DGRAM 0x1201bu
+#define AFD_SEND 0x1201fu
+#define AFD_SEND_DGRAM 0x12023u
+#define WINE_RECVMSG 0x120334u      /* the same under Wine */
+#define WINE_SENDMSG 0x120338u
+typedef struct { LPWSABUF b; ULONG nb, afd, tdi; } afd_info;     /* AFD_SEND_INFO, AFD_RECV_INFO */
+typedef struct { u64 control, addr, addr_len, flags; int force; u32 nb; u64 b; } wine_recvmsg;
+typedef struct { u64 addr; u32 addr_len, flags; int force; u32 nb; u64 b; } wine_sendmsg;
+static int on_wine;
+static HANDLE poll_wake;
+
+/* 1 send, 2 receive, 0 something else; the buffers and whether the call returns before it is finished */
+static int afd_parse(ULONG code, PVOID in, ULONG nin, LPWSABUF *b, u32 *nb, int *async, int *dgram)
+{
+    int kind = 0;
+    if (code == AFD_SEND || code == AFD_SEND_DGRAM || code == AFD_RECV || code == AFD_RECV_DGRAM) {
+        const afd_info *a = (const afd_info *)in;
+        if (!in || nin < sizeof *a || IsBadReadPtr(in, sizeof *a)) return 0;
+        kind = code == AFD_SEND || code == AFD_SEND_DGRAM ? 1 : 2;
+        if (kind == 2 && (a->tdi & 0x80)) return 0;             /* TDI_RECEIVE_PEEK: read again later */
+        *b = a->b; *nb = a->nb;
+        if (a->afd & 2) *async = 1;                             /* AFD_OVERLAPPED */
+        *dgram = code == AFD_SEND_DGRAM || code == AFD_RECV_DGRAM;
+    } else if (on_wine && code == WINE_SENDMSG && in && nin >= sizeof(wine_sendmsg)) {
+        kind = 1; *b = (LPWSABUF)(UINT_PTR)((wine_sendmsg *)in)->b; *nb = ((wine_sendmsg *)in)->nb;
+    } else if (on_wine && code == WINE_RECVMSG && in && nin >= sizeof(wine_recvmsg)) {
+        const u32 *fl = (const u32 *)(UINT_PTR)((wine_recvmsg *)in)->flags;
+        if (fl && (*fl & MSG_PEEK)) return 0;
+        kind = 2; *b = (LPWSABUF)(UINT_PTR)((wine_recvmsg *)in)->b; *nb = ((wine_recvmsg *)in)->nb;
+    }
+    if (!kind || !*b || !*nb || *nb > 4096 || IsBadReadPtr(*b, *nb * sizeof(WSABUF))) return 0;
+    return kind;
+}
+
+/* the socket's entry; a new one gets its addresses from the poller, for which the first call on a socket waits at
+ * most some 20 ms (normally well under 1) */
+static int afd_entry(SOCKET s, int dgram)
+{
+    int i, k;
+    if ((i = find_sock(s)) < 0) {
+        for (k = 0; k < 16; k++) if (nonet[k].s == s) return -1;
+        lock();
+        if ((i = find_sock(s)) < 0) {
+            for (i = 0; i < MAXS && st[i].s; i++) ;
+            if (i < MAXS) {
+                u32 n = (u32)__sync_add_and_fetch(&net_counter, 1), j = 1;
+                char d[8];
+                k = 0;
+                do { d[k++] = (char)('0' + n % 10); n /= 10; } while (n && k < 6);
+                st[i].port[0] = 'n';
+                while (k) st[i].port[j++] = d[--k];
+                st[i].port[j] = 0;
+                memset(&st[i].info, 0, sizeof st[i].info);
+                st[i].info.proto = dgram ? 17 : 6;
+                st[i].need = 1;
+                __sync_fetch_and_add(&nst, 1);
+                __sync_synchronize();
+                st[i].s = s;
+            }
+        }
+        unlock();
+        if (i == MAXS) { __sync_fetch_and_add(&R->drops, 1); return -1; }
+        if (poll_wake) SetEvent(poll_wake);
+    }
+    for (k = 0; k < 30 && st[i].s == s && st[i].need == 1; k++) Sleep(k < 10 ? 0 : 1);
+    if (st[i].s != s) return -1;
+    if (st[i].need == 1) st[i].need = 2;                        /* later, then; nobody waits again */
+    return i;
+}
+
+/* poller: the addresses of sockets first seen at the system call */
+static void sock_resolve(void)
+{
+    int i;
+    for (i = 0; i < MAXS; i++) {
+        SOCKET s = st[i].s;
+        u8 la[28], ra[28];
+        int ln = 28, rn = 28, r;
+        if (!s || !st[i].need) continue;
+        resolve_originals();
+        if (!o_getsockname || !o_getpeername) continue;
+        memset(la, 0, 28); memset(ra, 0, 28);
+        r = o_getsockname(s, (struct sockaddr *)la, &ln);
+        if (r == 0) o_getpeername(s, (struct sockaddr *)ra, &rn);
+        if (st[i].s != s) continue;                             /* closed meanwhile */
+        if (r == 0 && !inet_family(*(u16 *)la)) {               /* a socket, but not to a network */
+            static u32 next;
+            nonet[next++ % 16].s = s;
+            sock_free(i, s);
+            continue;
+        }
+        if (r == 0) { memcpy(st[i].info.local, la, 28); memcpy(st[i].info.remote, ra, 28); }
+        __sync_synchronize();
+        st[i].need = 0;
+        net_emit(REC_NET_OPEN, i, CALL_AFD_SEEN, 1, 0, 0, 0, 0, 0);
+    }
+}
+
+static LONG afd_call(int kind, LPWSABUF b, u32 nb, int async, int dgram, HANDLE h, HANDLE ev, PVOID apc, PVOID ctx,
+                     tk_iosb *io, ULONG code, PVOID in, ULONG nin, PVOID out, ULONG nout)
+{
+    DWORD err = GetLastError();
+    int e;
+    LONG r;
+    u32 total = 0, k, id = 0;
+    LONG before = 0;
+    tick_in();
+    if (nnov && kind == 2) nov_check((SOCKET)h, 0);
+    e = afd_entry((SOCKET)h, dgram);
+    if (ctx || apc) async = 1;
+    if (e >= 0 && kind == 1) {
+        for (k = 0; k < nb; k++) total += b[k].len;
+        /* the buffers may be gone when the call returns: another thread can see it finish first */
+        if (async) net_emit_bufs(REC_NET_SEND, e, CALL_AFD_SEND, b, nb, total, 0xffffffffu, 0, 0);
+    } else if (e >= 0 && io && !IsBadWritePtr(io, sizeof *io)) {
+        before = io->u.Status;
+        io->u.Status = ST_PENDING;
+        id = nov_add((LPWSAOVERLAPPED)io, ctx, (SOCKET)h, b, nb, CALL_AFD_RECV, 0, 0);
+    }
+    tick_out();
+    SetLastError(err);
+    r = t_NtDeviceIoControlFile(h, ev, apc, ctx, io, code, in, nin, out, nout);
+    if (e < 0) return r;
+    err = GetLastError();
+    tick_in();
+    if (kind == 1 && !async) {
+        u32 n = r == ST_PENDING ? total : NT_OK(r) && io ? (u32)io->Information : 0;
+        if (n > total) n = total;
+        if (n) net_emit_bufs(REC_NET_SEND, e, CALL_AFD_SEND, b, nb, n, r == ST_PENDING ? 0xffffffffu : n, 0, 0);
+    } else if (id && r != ST_PENDING) {
+        if (data_status(r)) nov_end(id, (LPWSAOVERLAPPED)io, 0);
+        else {                                                  /* refused: nothing will come */
+            nov_end(id, 0, 0);
+            if (io->u.Status == ST_PENDING) io->u.Status = before;
+        }
+    }
+    tick_out();
+    SetLastError(err);
+    return r;
+}
+
 static LONG NTAPI nh_NtDeviceIoControlFile(HANDLE h, HANDLE ev, PVOID apc, PVOID ctx, tk_iosb *io, ULONG code,
                                            PVOID in, ULONG nin, PVOID out, ULONG nout)
 {
     char port[8];
     int ours = 0;
     LONG st;
+    if (R && R->active && (code >> 16 == 1 || code >> 16 == 0x12)) {
+        DWORD err = GetLastError();
+        LPWSABUF b;
+        u32 nb;
+        int async = 0, dgram = 0, kind = 0;
+        if (!ws_quiet() && !tick_busy() && !left_out(KIND_NET)) kind = afd_parse(code, in, nin, &b, &nb, &async, &dgram);
+        SetLastError(err);
+        if (kind) return afd_call(kind, b, nb, async, dgram, h, ev, apc, ctx, io, code, in, nin, out, nout);
+    }
     if (R && R->active) {
         DWORD err = GetLastError();
         if (!tick_busy()) {
@@ -1967,7 +2227,18 @@ static LONG NTAPI nh_NtClose(HANDLE h)
     LONG st;
     if (R) {
         DWORD err = GetLastError();
+        int e;
         ours = port_of(h, port);
+        if (nst && !ws_quiet() && !tick_busy() && (e = find_sock((SOCKET)h)) >= 0) {   /* closesocket Tick did not see */
+            tick_in();
+            if (R->active) {
+                nov_check((SOCKET)h, 0);
+                net_emit(REC_NET_CLOSE, e, CALL_CLOSESOCKET, 0, 0, 0, 0, 0, 0);
+            }
+            sock_free(e, (SOCKET)h);
+            nov_drop((SOCKET)h);
+            tick_out();
+        }
         SetLastError(err);
     }
     st = t_NtClose(h);
@@ -2077,11 +2348,12 @@ static LONG NTAPI nh_NtMapViewOfSection(HANDLE sec, HANDLE proc, PVOID *base, UL
 static void after_wait(void)
 {
     DWORD err;
-    if (!npend || !R || !R->active) return;
+    if ((!npend && !nnov) || !R || !R->active) return;
     err = GetLastError();
     if (!tick_busy()) {
         tick_in();
         pend_check(6);
+        nov_check(0, 1);
         tick_out();
     }
     SetLastError(err);
@@ -2105,7 +2377,7 @@ static LONG NTAPI nh_NtWaitForMultipleObjects(ULONG n, HANDLE *hs, int type, BOO
  * program's buffer now, before the program has looked at them */
 static void nov_port(PVOID ov, LONG status, ULONG_PTR n)
 {
-    if (ov && nnov && R && R->active) nov_done((LPWSAOVERLAPPED)ov, status == 0 ? (u32)n : 0);
+    if (ov && nnov && R && R->active) nov_done((LPWSAOVERLAPPED)ov, data_status(status) ? (u32)n : 0);
 }
 
 typedef struct { PVOID key, ctx; ULONG_PTR status, info; } tk_ioc_info;     /* FILE_IO_COMPLETION_INFORMATION */
@@ -2254,9 +2526,11 @@ static DWORD WINAPI pend_poller(LPVOID arg)
     (void)arg;
     tick_in();
     for (;;) {
-        Sleep(npend || nnov ? 1 : 20);
+        if (poll_wake) WaitForSingleObject(poll_wake, npend || nnov ? 1 : 20);
+        else Sleep(npend || nnov ? 1 : 20);
+        if (nst && R && R->active) sock_resolve();
         if (R && R->active) pend_check(4);
-        if (nnov && R && R->active) nov_check(0, 1);
+        if (nnov && R && R->active) nov_check(0, 2);
         if (R && R->dev_seq != dev_seen) adopt_devices();   /* Tick named a card's device (again) */
     }
     return 0;
@@ -2287,6 +2561,7 @@ static int nt_install(void)
     HMODULE nt = GetModuleHandleA("ntdll.dll");
     u8 *cf, *rf, *wf, *io, *cl;
     if (!nt || tls == TLS_OUT_OF_INDEXES) return 0;
+    on_wine = GetProcAddress(nt, "wine_get_version") != 0;
     p_RtlNtStatusToDosError = (NTSTATUSTODOS)(void *)GetProcAddress(nt, "RtlNtStatusToDosError");
     cf = stub_of(nt, "NtCreateFile");
     rf = stub_of(nt, "NtReadFile");
@@ -2610,6 +2885,8 @@ __declspec(dllexport) void WINAPI TickInit(void)
     (void)k;
     tls = TlsAlloc();
     ssl_depth = TlsAlloc();
+    ws_depth = TlsAlloc();
+    poll_wake = CreateEventA(0, FALSE, FALSE, 0);
     {   /* test setting: OpenSSL DLLs are listened to through their protocol tables only */
         char v[16];
         DWORD n = GetEnvironmentVariableA("TICK_TEST_SSL", v, sizeof v);

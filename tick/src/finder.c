@@ -691,7 +691,8 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
             sb_str(&b, " (process "); sb_u32(&b, pid); sb_putc(&b, ')');
             port_words(&b, &hits[pick]);
             if (nh > 1) {
-                sb_str(&b, (a->kinds & FIND_CARD) ? "; other programs found:" : "; other programs with a serial port open:");
+                sb_str(&b, (a->kinds & FIND_CARD) ? "; other programs found:" :
+                       hits[pick].kind == FS_NET ? "; other programs talking over the network:" : "; other programs with a serial port open:");
                 for (k = 0; k < nh; k++) {
                     char o[MAX_PATH];
                     if (k == pick) continue;

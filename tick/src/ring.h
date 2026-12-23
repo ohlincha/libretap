@@ -85,7 +85,8 @@ enum {
     CALL_WINUSB_CONTROL = 30, CALL_WINUSB_READ, CALL_WINUSB_WRITE, CALL_HID_GETFEATURE, CALL_HID_SETFEATURE,
     CALL_HID_GETINPUT, CALL_HID_SETOUTPUT, CALL_USBFS_CONTROL, CALL_USBFS_BULK, CALL_USBFS_SUBMIT, CALL_USBFS_REAP,
     /* TLS plaintext (Tick 0.9): network records whose port is "t<N>" (one per OpenSSL connection) */
-    CALL_SSL_READ = 50, CALL_SSL_WRITE, CALL_SSL_CONNECT, CALL_SSL_FREE
+    CALL_SSL_READ = 50, CALL_SSL_WRITE, CALL_SSL_CONNECT, CALL_SSL_FREE,
+    CALL_AFD_SEND = 60, CALL_AFD_RECV, CALL_AFD_SEEN     /* sockets at the system-call level (.NET; Tick 0.9.8) */
 };
 const char *ring_call_name(u32 call, int posix);
 

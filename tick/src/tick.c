@@ -567,7 +567,13 @@ static void view_fill(live_view *v)
             copy_str(v->head, "Nothing seen yet from ", sizeof v->head);
             cat_str(v->head, prog, sizeof v->head);
             cat_str(v->head, ".", sizeof v->head);
-            copy_str(v->hint, "Measure something in the program. Still nothing? Check that this is the right program.", sizeof v->hint);
+            /* two minutes without a byte: do not let it look as if all is well */
+            if (now - rec_start_tick < 120000)
+                copy_str(v->hint, "Measure something in the program. Still nothing? Check that this is the right program.", sizeof v->hint);
+            else {
+                v->red = 1;
+                copy_str(v->hint, "NOT RECORDED: Tick cannot see its data. Record the cable or network instead (see README).", sizeof v->hint);
+            }
         }
         v->n = all < ROWS ? all : ROWS;
         for (i = 0; i < v->n; i++) {
@@ -1153,9 +1159,19 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *x)
     sb_str(&b, "\r\n\r\nThe recording so far is kept. Send tick-crash.txt (next to Tick.exe) to the LibreTap developers.\r\n");
     copy_str(path, g_exe_dir, TICK_PATH);
     lstrcatA(path, "tick-crash.txt");
-    f = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
-    if (f != INVALID_HANDLE_VALUE) { WriteFile(f, b.p, b.len, &w, 0); CloseHandle(f); }
-    MessageBoxA(0, b.p, "Tick", MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND);
+    /* written through at once: on a USB stick pulled while the message is open the file stayed empty; and with no
+     * memory left for the text, at least the error and its place */
+    f = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (b.p && b.len) WriteFile(f, b.p, b.len, &w, 0);
+        else {
+            wsprintfA(mod, "Tick stopped: error 0x%08lX at 0x%08lX, no memory left\r\n", x->ExceptionRecord->ExceptionCode, (DWORD)a);
+            WriteFile(f, mod, (DWORD)lstrlenA(mod), &w, 0);
+        }
+        FlushFileBuffers(f);
+        CloseHandle(f);
+    }
+    MessageBoxA(0, b.p ? b.p : "Tick stopped because of an unexpected error (no memory left).", "Tick", MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND);
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
