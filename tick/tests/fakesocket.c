@@ -1,7 +1,12 @@
 /* A network program the way .NET does it: Winsock's functions fetched at run time past every import slot
  * (LdrGetProcedureAddress), ConnectEx through WSAIoctl, overlapped WSASend/WSARecv, several requests on their way,
  * finished on other threads by a completion port; every buffer is overwritten and freed as soon as it is finished.
- *   fakesocket.exe PORT [raw|std] [ADDRESS]     raw: receives by NtDeviceIoControlFile (IOCTL_AFD_RECV) itself
+ *   fakesocket.exe PORT [raw|std|plain|many] [ADDRESS]
+ *     raw: receives by NtDeviceIoControlFile (IOCTL_AFD_RECV) itself
+ *     plain: a socket made without WSA_FLAG_OVERLAPPED that is given an OVERLAPPED all the same (Windows ignores it), and
+ *       a status block nobody marked as pending; what is in them afterwards goes to fields-PORT-BITS.txt, to be compared
+ *       with a run without Tick
+ *     many: 300 sends still on their way when a receive is asked for (their number goes to many-BITS.txt)
  * Talks to tests/fake_bulk_server.py  (127.0.0.1 or ADDRESS) until that closes. */
 #include <winsock2.h>
 #include <mswsock.h>
@@ -14,7 +19,8 @@ typedef struct { LPWSABUF b; ULONG nb, afd, tdi; } afd_info;
 static LDRGPA ldr;
 static HANDLE port;
 static SOCKET s;
-static int raw;
+static int raw, many;
+static volatile LONG waiting;
 static int (WINAPI *pSend)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
 static int (WINAPI *pRecv)(SOCKET, LPWSABUF, DWORD, LPDWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
 static int (WINAPI *pClose)(SOCKET);
@@ -43,7 +49,9 @@ static void send_one(void)
     sprintf(o->mem, "R%06ld", n); o->mem[7] = '\n';
     for (i = 0; i < len; i++) o->mem[8 + i] = (char)(n * 31 + i);
     b[0] = o->b[0]; b[1] = o->b[1];
-    if (pSend(s, b, 2, 0, 0, &o->ov, 0) && WSAGetLastError() != WSA_IO_PENDING) done = 1;
+    if (pSend(s, b, 2, 0, 0, &o->ov, 0)) {
+        if (WSAGetLastError() != WSA_IO_PENDING) done = 1; else waiting++;
+    }
     memset(b, 0xEE, sizeof b);
 }
 static void recv_one(void)
@@ -74,8 +82,76 @@ static DWORD WINAPI worker(LPVOID x)
         memset(o->mem, 0xDD, kind == 1 ? 1 : o->b[0].len + o->b[1].len);
         free(o->mem); memset(o, 0xDD, sizeof *o); free(o);
         if (kind == 3) { if (!ok || !n) done = 1; else recv_one(); }
-        if (kind == 1) { setsockopt(s, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, 0, 0); recv_one(); }
+        if (kind == 1) { setsockopt(s, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, 0, 0); if (!many) recv_one(); }
     }
+}
+static void fields(FILE *f, const char *what, const OVERLAPPED *ov)
+{
+    fprintf(f, "%s %lx %lu %lx %lx\n", what, (long)ov->Internal, (long)ov->InternalHigh, (long)ov->Offset, (long)ov->OffsetHigh);
+}
+static int plain(struct sockaddr_in *a, const char *portname)
+{
+    char name[60], m[300], in[2000];
+    FILE *f;
+    int i;
+    OVERLAPPED ov;
+    DWORD n, fl, left;
+    WSABUF b;
+    sprintf(name, "C:\\sockets\\fields-%s-%d.txt", portname, (int)sizeof(void *) * 8);
+    if (!(f = fopen(name, "w"))) return 3;
+    s = WSASocketA(AF_INET, SOCK_STREAM, 0, 0, 0, 0);
+    if (connect(s, (struct sockaddr *)a, sizeof *a)) return 2;
+    for (i = 0; i < 20; i++) {
+        memset(m, 'a' + i, sizeof m);
+        memset(&ov, 0, sizeof ov);
+        ov.Internal = i & 1 ? 0 : 0x1234; ov.InternalHigh = 77;
+        b.buf = m; b.len = 100 + i; n = 0;
+        if (WSASend(s, &b, 1, &n, 0, &ov, 0) || n != b.len) fprintf(f, "send %d\n", WSAGetLastError());
+        fields(f, "sent", &ov);
+        for (left = 3 * b.len; left; left -= n) {
+            WSABUF r;
+            r.buf = in; r.len = left; n = fl = 0;           /* waits for the answer */
+            ov.Internal = i & 1 ? 0 : 0x1234; ov.InternalHigh = 77;
+            if (WSARecv(s, &r, 1, &n, &fl, &ov, 0) || !n) { fprintf(f, "recv %d\n", WSAGetLastError()); break; }
+        }
+        fields(f, "received", &ov);
+        Sleep(20);
+    }
+    {   /* the system call itself, without STATUS_PENDING put there by the caller: nothing has come yet */
+        afd_info x = {&b, 1, 2, 0x20};
+        SOCKET o = WSASocketA(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED), l = socket(AF_INET, SOCK_STREAM, 0), k;
+        struct sockaddr_in me = {0};
+        int ln = sizeof me;
+        LONG st;
+        me.sin_family = AF_INET; me.sin_addr.s_addr = inet_addr("127.0.0.1");
+        if (bind(l, (struct sockaddr *)&me, sizeof me) || listen(l, 1) || getsockname(l, (struct sockaddr *)&me, &ln) ||
+            connect(o, (struct sockaddr *)&me, sizeof me)) return 2;
+        k = accept(l, 0, 0);
+        b.buf = in; b.len = sizeof in;
+        ov.Internal = 0x1234; ov.InternalHigh = 77; ov.hEvent = 0;
+        st = pIoctl((HANDLE)o, 0, 0, 0, &ov, 0x12017, &x, sizeof x, 0, 0);
+        fprintf(f, "status %lx\n", (long)st);
+        fields(f, "waiting", &ov);
+        send(k, "abc", 3, 0);
+        Sleep(500);
+        fields(f, "ended", &ov);
+        closesocket(o); closesocket(k); closesocket(l);
+    }
+    shutdown(s, SD_SEND);
+    b.buf = m; b.len = 10; n = 0;
+    ov.Internal = 0x1234; ov.InternalHigh = 77;
+    WSASend(s, &b, 1, &n, 0, &ov, 0);                       /* refused */
+    fields(f, "refused", &ov);
+    fclose(f);
+    closesocket(s);
+    return 0;
+}
+static void send_len(const char *text, u_long len)
+{
+    op *o = new_op(2, len, 0);
+    memset(o->mem, 'm', len);
+    memcpy(o->mem, text, strlen(text));
+    if (pSend(s, o->b, 1, 0, 0, &o->ov, 0) && WSAGetLastError() != WSA_IO_PENDING) done = 1;
 }
 int main(int argc, char **argv)
 {
@@ -88,8 +164,15 @@ int main(int argc, char **argv)
     ws = GetModuleHandleA("ws2_32.dll");
     pSend = get(ws, "WSASend"); pRecv = get(ws, "WSARecv"); pClose = get(ws, "closesocket");
     pIoctl = get(GetModuleHandleA("ntdll.dll"), "NtDeviceIoControlFile");
-    s = WSASocketA(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED);
+    many = argc > 2 && !strcmp(argv[2], "many");
     a.sin_family = AF_INET;
+    if (argc > 2 && !strcmp(argv[2], "plain")) {
+        a.sin_port = htons((u_short)atoi(argv[1])); a.sin_addr.s_addr = inet_addr(argc > 3 ? argv[3] : "127.0.0.1");
+        Sleep(500);
+        return plain(&a, argv[1]);
+    }
+    s = WSASocketA(AF_INET, SOCK_STREAM, 0, 0, 0, WSA_FLAG_OVERLAPPED);
+    if (many) { i = 8192; setsockopt(s, SOL_SOCKET, SO_SNDBUF, (char *)&i, sizeof i); }
     bind(s, (struct sockaddr *)&a, sizeof a);
     port = CreateIoCompletionPort((HANDLE)s, 0, 1, 0);
     WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &g, sizeof g, &cx, sizeof cx, &n, 0, 0);
@@ -98,7 +181,18 @@ int main(int argc, char **argv)
     if (!cx || (!cx(s, (struct sockaddr *)&a, sizeof a, 0, 0, 0, &o->ov) && WSAGetLastError() != WSA_IO_PENDING)) return 2;
     for (i = 0; i < 3; i++) th[i] = CreateThread(0, 0, worker, 0, 0, 0);
     Sleep(500);
-    for (i = 0; i < 400 && !done; i++) { send_one(); if (i % 5 == 0) send_one(); Sleep(10); }
+    if (many) {
+        char name[60];
+        FILE *f;
+        send_len("HOLD", 8);            /* the server answers this, then reads nothing for 3 s */
+        Sleep(500);
+        send_len("fill", 400000);
+        for (i = 0; i < 300; i++) send_one();
+        sprintf(name, "C:\\sockets\\many-%d.txt", (int)sizeof(void *) * 8);
+        if ((f = fopen(name, "w"))) { fprintf(f, "%ld\n", waiting); fclose(f); }
+        recv_one();                     /* the answer is there already */
+        Sleep(5000);
+    } else for (i = 0; i < 400 && !done; i++) { send_one(); if (i % 5 == 0) send_one(); Sleep(10); }
     Sleep(1000);
     shutdown(s, SD_SEND);           /* a send the system refuses: nothing goes out, nothing may be recorded as sent */
     send_one();

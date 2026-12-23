@@ -115,6 +115,13 @@ typedef struct {
     char port[8];       /* "COM1" ... */
 } ring_rec;             /* 48 bytes */
 
+/* what the reader keeps about one ring; cleared (memset 0) whenever a ring is made or taken over */
+typedef struct {
+    struct { u32 at, handle, sent; u16 id; } last;      /* the outcome found last: one long send is many records */
+    int held;                                           /* the record at the tail waits for its outcome */
+    u32 held_at, held_since;
+} ring_reader;
+
 /* writer: copies rec (hdr is filled in) and up to two payload pieces;
  * returns 0 when dropped */
 int ring_put(ring_hdr *h, ring_rec *rec, const void *p1, u32 n1, const void *p2, u32 n2);
@@ -126,7 +133,10 @@ u32 ring_get(ring_hdr *h, void *buf, u32 cap);
 void ring_skip(ring_hdr *h);
 /* reader: is the record at the tail a send with an id?  0 no; 1 yes, and *sent is what became of it (~0 on its way);
  * 2 yes, but that is not in the ring yet; 3 yes, and it will not come (looked far enough) */
-int ring_sent(ring_hdr *h, u32 *sent);
+int ring_sent(ring_reader *rd, ring_hdr *h, u32 *sent);
+/* how many of a REC_NET_SEND's n data bytes count as sent: all while its outcome is not known, else those that went
+ * out.  The one place that says so, for the session and the live counters alike */
+u32 ring_send_bytes(const ring_rec *r, u32 n);
 void ring_init(ring_hdr *h, u32 size);
 /* the same, for a ring an older hook writes: version 1 keeps its 64-byte header (dev_* fields absent) */
 void ring_init_version(ring_hdr *h, u32 size, u32 version);

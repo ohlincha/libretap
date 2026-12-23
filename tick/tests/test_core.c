@@ -317,32 +317,113 @@ static void test_sent(void)
     ring_hdr *h = calloc(1, sizeof(ring_hdr) + (1 << 16));
     struct { tick_net n; u8 d[100]; } p;
     ring_rec r;
+    ring_reader rd;
     u32 s = 7;
+    memset(&rd, 0, sizeof rd);
     ring_init(h, 1 << 16);
     memset(&p, 0, sizeof p);
     memset(&r, 0, sizeof r);
-    if (ring_sent(h, &s) != 0) { puts("sent: empty"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 0) { puts("sent: empty"); exit(1); }
     r.type = REC_NET_SEND; r.handle = 44; r.b = 0xffffffffu; p.n.pad = 9;
     ring_put(h, &r, &p, sizeof p, 0, 0);
     r.a = 100;
     ring_put(h, &r, &p, sizeof p, 0, 0);
-    if (ring_sent(h, &s) != 2) { puts("sent: not told yet"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 2) { puts("sent: not told yet"); exit(1); }
     r.type = REC_NET_SENT; r.a = 200; r.b = 1; r.handle = 45;       /* another socket's */
     ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
-    if (ring_sent(h, &s) != 2) { puts("sent: other socket"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 2) { puts("sent: other socket"); exit(1); }
     r.b = 0xffffffffu; r.handle = 44;                               /* on its way, then the end of it */
     ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
-    if (ring_sent(h, &s) != 1 || s != 0xffffffffu) { puts("sent: pending"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 1 || s != 0xffffffffu) { puts("sent: pending"); exit(1); }
     r.b = 150;
     ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
-    if (ring_sent(h, &s) != 1 || s != 150) { puts("sent: outcome"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 1 || s != 150) { puts("sent: outcome"); exit(1); }
     ring_get(h, buf, sizeof buf);
     s = 0;
-    if (ring_sent(h, &s) != 1 || s != 150) { puts("sent: second piece"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 1 || s != 150) { puts("sent: second piece"); exit(1); }
     ring_get(h, buf, sizeof buf);
-    if (ring_sent(h, &s) != 0) { puts("sent: not a send"); exit(1); }
+    if (ring_sent(&rd, h, &s) != 0) { puts("sent: not a send"); exit(1); }
+    /* another program's ring at the same place, the same socket number, id and position: nothing of the first one */
+    memset(&rd, 0, sizeof rd);
+    ring_init(h, 1 << 16);
+    r.type = REC_NET_SEND; r.a = 0; r.b = 0xffffffffu;
+    ring_put(h, &r, &p, sizeof p, 0, 0);
+    if (ring_sent(&rd, h, &s) != 2) { puts("sent: outcome of an earlier ring"); exit(1); }
+    r.type = REC_NET_SENT; r.a = 100; r.b = 30;
+    ring_put(h, &r, &p.n, sizeof p.n, 0, 0);
+    if (ring_sent(&rd, h, &s) != 1 || s != 30) { puts("sent: new ring"); exit(1); }
     free(h);
     puts("sent ok");
+}
+
+/* one send or its outcome (a, b as in ring.h) on socket n1 to 10.0.0.1:80 */
+static u32 send_rec(int type, u16 id, u32 a, u32 b, u32 n, u32 now)
+{
+    u8 p[600];
+    ring_rec r;
+    tick_net *ni = (tick_net *)p;
+    memset(&r, 0, sizeof r);
+    memset(p, 'x', sizeof p);
+    memset(p, 0, sizeof *ni);
+    r.type = (u16)type; r.a = a; r.b = b; r.dlen = (u32)sizeof *ni + n;
+    strcpy(r.port, "n1");
+    ni->proto = 6; ni->pad = id; ni->remote[0] = 2; ni->remote[3] = 80; ni->remote[4] = 10; ni->remote[7] = 1;
+    return conn_record(&r, p, 0, now);
+}
+
+static void sent_is(const char *what, u32 n_out, u32 b_out)
+{
+    conn c;
+    if (conn_rows(&c, 1, 9000) != 1 || c.n_out != n_out || (u32)c.b_out != b_out) {
+        printf("counts: %s: %u messages, %u bytes\n", what, c.n_out, (u32)c.b_out);
+        exit(1);
+    }
+}
+
+/* how many bytes of a send count */
+static void test_sendcount(void)
+{
+    const u32 later = 0xffffffffu;
+    ring_rec r;
+    u32 i;
+    memset(&r, 0, sizeof r);
+    r.a = 1000; r.b = 100;
+    CHECK(ring_send_bytes(&r, 1000) == 100);
+    r.b = 0; CHECK(ring_send_bytes(&r, 1000) == 0);
+    r.b = later; CHECK(ring_send_bytes(&r, 1000) == 1000);
+    conn_reset();
+    send_rec(REC_NET_SEND, 0, 500, 100, 500, 1000);                 /* send() that took 100 of 500 */
+    sent_is("cut short at once", 1, 100);
+    conn_reset();
+    send_rec(REC_NET_SEND, 1, 0, later, 200, 1000);                 /* fails, told after 5000 others */
+    for (i = 0; i < 5000; i++) send_rec(REC_NET_SEND, 0, 10, 10, 10, 3000);
+    sent_is("before the outcome", 2, 50200);
+    CHECK(send_rec(REC_NET_SENT, 1, 200, 0, 0, 4000) == 200);
+    sent_is("failed late", 1, 50000);
+    CHECK(send_rec(REC_NET_SENT, 1, 200, 0, 0, 4000) == 0);         /* once only */
+    conn_reset();
+    send_rec(REC_NET_SEND, 2, 0, later, 300, 1000);                 /* two pieces, then 350 of 600 went out */
+    send_rec(REC_NET_SEND, 2, 300, later, 300, 1000);
+    CHECK(send_rec(REC_NET_SENT, 2, 600, later, 0, 1000) == 0);
+    CHECK(send_rec(REC_NET_SENT, 2, 600, 350, 0, 1000) == 250);
+    sent_is("cut short late", 1, 350);
+    conn_reset();
+    send_rec(REC_NET_SEND, 3, 0, later, 300, 1000);                 /* the second piece already with its outcome */
+    send_rec(REC_NET_SEND, 3, 50, 50, 50, 1000);
+    CHECK(send_rec(REC_NET_SENT, 3, 600, 350, 0, 1000) == 0);
+    sent_is("half known", 1, 350);
+    conn_reset();
+    send_rec(REC_NET_SEND, 4, 0, later, 10, 1000);                  /* one message of two sends, both fail */
+    send_rec(REC_NET_SEND, 5, 0, later, 20, 1000);
+    send_rec(REC_NET_SENT, 5, 20, 0, 0, 1000);
+    sent_is("one of two failed", 1, 10);
+    send_rec(REC_NET_SENT, 4, 10, 0, 0, 1000);
+    sent_is("both failed", 0, 0);
+    conn_reset();
+    send_rec(REC_NET_SEND, 6, 0, later, 10, 1000);
+    conn_clear();                                                   /* a new recording: nothing to take back */
+    CHECK(send_rec(REC_NET_SENT, 6, 10, 0, 0, 1000) == 0);
+    puts("counts ok");
 }
 
 /* the program's own connection is silent although other traffic is counted */
@@ -369,6 +450,40 @@ static void test_quiet(void)
     r.type = REC_NET_CLOSE;
     conn_record(&r, p, 0, 1000);
     if (conn_quiet(q, 64)) { puts("quiet: closed"); exit(1); }
+    /* only broadcasts; opening and closing a USB device brings no data */
+    conn_reset();
+    ni->proto = 17; ni->remote[4] = ni->remote[5] = ni->remote[6] = ni->remote[7] = 255;
+    r.type = REC_NET_SEND; r.a = r.b = 4; r.dlen = sizeof p + 4;
+    {
+        u8 d[sizeof p + 4];
+        memset(d, 'x', sizeof d);
+        memcpy(d, p, sizeof p);
+        conn_record(&r, d, 0, 1000);
+        if (!conn_quiet(q, 64)) { puts("quiet: broadcasts"); exit(1); }
+        memset(&r, 0, sizeof r);
+        strcpy(r.port, "u1"); r.type = REC_OPEN; r.a = 1; r.dlen = 7;
+        conn_record(&r, (const u8 *)"\\\\.\\CAR", 0, 1000);
+        r.type = REC_CLOSE; r.dlen = 0;
+        conn_record(&r, d, 0, 1000);
+        r.type = REC_USB_XFER; r.b = 0x81;                      /* a read that failed */
+        conn_record(&r, d, 0, 1000);
+        if (!conn_quiet(q, 64)) { puts("quiet: USB without data"); exit(1); }
+        r.dlen = 2;
+        conn_record(&r, d, 0, 1000);
+        if (conn_quiet(q, 64)) { puts("quiet: USB data"); exit(1); }
+        /* 192.168.0.255 is an ordinary computer on 192.168.0.0/23 */
+        conn_reset();
+        ni = (tick_net *)d;
+        ni->remote[4] = 192; ni->remote[5] = 168; ni->remote[6] = 0; ni->remote[7] = 255;
+        memset(&r, 0, sizeof r);
+        strcpy(r.port, "n1"); r.type = REC_NET_RECV; r.a = 4; r.dlen = sizeof d;
+        conn_record(&r, d, 0, 1000);
+        if (conn_quiet(q, 64)) { puts("quiet: a computer at .255"); exit(1); }
+        conn_reset();
+        ni->remote[4] = 239; ni->remote[7] = 250;               /* multicast */
+        conn_record(&r, d, 0, 1000);
+        if (!conn_quiet(q, 64)) { puts("quiet: multicast"); exit(1); }
+    }
     puts("quiet ok");
 }
 
@@ -428,6 +543,7 @@ int main(int argc, char **argv)
     test_diff();
     test_conn();
     test_sent();
+    test_sendcount();
     test_quiet();
     test_ring();
     test_zlib(dir);

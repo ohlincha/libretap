@@ -58,6 +58,7 @@ static char ports_seen[128];
 static char port_desc[120];
 static int npt;                                  /* serial ports seen (pt[] below) */
 static recev_counts rc;
+static ring_reader rd;                  /* of the ring now read (make_ring) */
 static char prog_utf8[MAX_PATH * 2];             /* "COM1: 9600 baud, 8N1, hardware handshake" (last settings seen) */
 static u8 *recbuf;
 
@@ -442,7 +443,8 @@ static void record_to_event(const ring_rec *r, const u8 *p)
     int slot;
     u64 t = (r->flags & RECF_QPC) ? clock_qpc_to_us(r->t) : clock_ft_to_us(r->t);
     if (recev_net(r, p, t, 0, prog_utf8, &rc) || recev_usb(r, p, t, 0, prog_utf8, &rc)) {
-        conn_record(r, p, 0, GetTickCount());
+        u32 back = conn_record(r, p, 0, GetTickCount());   /* counted as sent before, but did not go out */
+        rc.net_out -= back < rc.net_out ? back : rc.net_out;
         return;
     }
     sb_init(&b, 256 + r->dlen * 2);
@@ -627,20 +629,18 @@ static void record_to_event(const ring_rec *r, const u8 *p)
  * 1 if there may be more */
 static int drain(u32 most)
 {
-    static u32 held_at, held_since;
-    static int held;
     u32 n, sum = 0;
     if (!ring) return 0;
     while (sum < most) {
         ring_rec *r = (ring_rec *)recbuf;
         u32 outcome = 0xffffffffu;
-        int k = ring_sent(ring, &outcome);
+        int k = ring_sent(&rd, ring, &outcome);
         /* a send recorded before its call: the call says in a moment how much went out (not when the ring fills up) */
         if (k == 2 && most != 0xffffffffu && ring->reserve - ring->tail < ring->size / 4) {
-            if (!held || held_at != ring->tail) { held = 1; held_at = ring->tail; held_since = GetTickCount(); }
-            if (GetTickCount() - held_since < 60) return 0;
+            if (!rd.held || rd.held_at != ring->tail) { rd.held = 1; rd.held_at = ring->tail; rd.held_since = GetTickCount(); }
+            if (GetTickCount() - rd.held_since < 60) return 0;
         }
-        held = 0;
+        rd.held = 0;
         if ((n = ring_get(ring, recbuf, RING_MAXREC + 256)) == 0) break;
         hook_seen = 1;
         sum += n;
@@ -990,6 +990,7 @@ static int make_ring(DWORD pid, int mode)
     recev_reset();
     conn_reset();
     memset(&rc, 0, sizeof rc);
+    memset(&rd, 0, sizeof rd);
     {
         sbuf u;
         sb_init(&u, 100);

@@ -147,9 +147,10 @@ int recev_net(const ring_rec *r, const u8 *p, u64 t, int posix, const char *prog
         net_fields(&b, r, ni);
     } else {
         int out = r->type == REC_NET_SEND;
-        if (out && r->b < r->a && r->a == n) {              /* refused, or cut short: only what went out */
+        u32 went = out ? ring_send_bytes(r, n) : n;
+        if (went < n) {                                     /* refused, or cut short: only what went out */
             put_unsent(&b, r, ni, t, posix);
-            if (!(n = r->b)) { sb_free(&b); return 1; }
+            if (!(n = went)) { sb_free(&b); return 1; }
             sb_reset(&b);
         }
         ev_begin(&b, t, "data");

@@ -86,6 +86,8 @@ keystrokes, but whatever is visible on the screen is in the pictures.
 **Tick hangs, crashes, or is closed with Task Manager.**
 The vendor program keeps running. If Tick was listening, the listener inside the vendor program keeps passing every
 call through unchanged; it never waits for Tick (when its 4 MB buffer is full, 1 MB on a PC short of memory, the record is left out and counted).
+It only reads the program's buffers, byte counts and `OVERLAPPED` structures and never writes into them (earlier versions
+marked an `OVERLAPPED` as pending before a call); what it has to remember it keeps in a table of its own.
 The session is readable up to the moment Tick stopped. *What you do:* nothing for the instrument; start Tick again
 if you want to go on recording (a new session folder is made). The vendor program is no longer listened to until
 it is restarted from Tick. *Tested:* Tick killed while listening; the test program finished all its 20 exchanges

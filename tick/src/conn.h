@@ -23,8 +23,9 @@ typedef struct {
 
 void conn_reset(void);
 void conn_clear(void);         /* a new recording: counters from 0, the open devices keep their names */
-/* counts a data record; name: the serial port's name, 0 for others */
-void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now);
+/* counts a data record; name: the serial port's name, 0 for others.  A send whose outcome is not known yet counts as
+ * sent; when its REC_NET_SENT comes, however late, what did not go out is taken back: returns that many bytes, else 0 */
+u32 conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now);
 /* what the finder found the program talking to ("10.10.0.1:808", "COM1"); forgotten by conn_reset */
 void conn_main(const char *name);
 /* 1 when the program's own connection shows no data although other traffic may be counted: the connection the finder

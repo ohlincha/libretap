@@ -7,13 +7,19 @@ static conn tab[CONN_MAX];
 static int ntab;
 static struct { char port[8]; char name[24]; } dev[64];
 static int ndev;
+/* sends counted before their outcome was known.  msg: which outgoing message of tab[slot] (its n_out) they are in;
+ * end: how far into the send the counted bytes go; kept: that message also holds bytes that did go out */
+typedef struct { char port[8]; u16 id; int slot, kept; u32 msg, bytes, end; } unsure;
+#define UNSURE_MAX 4096                 /* the listener itself follows 256 at a time; beyond that the oldest is given up */
+static unsure *wait_tab;
+static u32 nwait, wait_cap;
 static u32 gone_n, gone_local;          /* messages of connections that had to make room */
 
 static char main_name[64];
 static int main_seen, far_seen, real_seen;      /* data on: that one; TCP to another computer or a port; anything but broadcasts */
 static struct { char port[8]; char name[64]; } far_open[16];    /* TCP connections to other computers now open */
 
-void conn_clear(void) { ntab = 0; gone_n = gone_local = 0; main_seen = far_seen = real_seen = 0; }
+void conn_clear(void) { ntab = 0; nwait = 0; gone_n = gone_local = 0; main_seen = far_seen = real_seen = 0; }
 void conn_reset(void) { conn_clear(); ndev = 0; main_name[0] = 0; memset(far_open, 0, sizeof far_open); }
 void conn_main(const char *name) { copy_str(main_name, name, sizeof main_name); }
 
@@ -60,12 +66,14 @@ static void putu(char *out, u32 cap, u32 v)
 static conn *find(const char *name, int local, u32 now)
 {
     int i, old = 0;
+    u32 k;
     for (i = 0; i < ntab; i++) if (!strcmp(tab[i].name, name)) return &tab[i];
     if (ntab < CONN_MAX) i = ntab++;
     else {                      /* full: the one quiet for the longest time makes room */
         for (i = 1; i < ntab; i++) if (now - tab[i].t > now - tab[old].t) old = i;
         i = old;
         if (tab[i].local) gone_local += tab[i].n_out + tab[i].n_in; else gone_n += tab[i].n_out + tab[i].n_in;
+        for (k = 0; k < nwait; k++) if (wait_tab[k].slot == i) wait_tab[k].slot = -1;
     }
     memset(&tab[i], 0, sizeof tab[i]);
     copy_str(tab[i].name, name, sizeof tab[i].name);
@@ -94,12 +102,98 @@ static void add(conn *c, u32 id, int out, const u8 *p, u32 n, u32 now)
     c->t = now;
 }
 
-/* 255.255.255.255, 10.0.0.255, 224.x to 239.x, ff00:: */
+/* 255.255.255.255, 224.x to 239.x, ff00::  A network's own broadcast address (10.0.0.255 or 192.168.1.255) cannot be
+ * told without its mask: 192.168.0.255 is an ordinary computer on 192.168.0.0/23 */
 static int is_broadcast(const u8 *sa)
 {
     u16 fam = (u16)(sa[0] | sa[1] << 8);
-    if (fam == 2) return sa[7] == 255 || (sa[4] >= 224 && sa[4] < 240);
+    if (fam == 2) return (sa[4] & sa[5] & sa[6] & sa[7]) == 255 || (sa[4] >= 224 && sa[4] < 240);
     return (fam == 23 || fam == 10) && sa[8] == 0xff;
+}
+
+static void unsure_drop(u32 k)
+{
+    memmove(&wait_tab[k], &wait_tab[k + 1], (--nwait - k) * sizeof *wait_tab);      /* stays in order of age */
+}
+
+static u32 unsure_find(const char *port, u16 id)
+{
+    u32 k;
+    for (k = 0; k < nwait; k++) if (wait_tab[k].id == id && !memcmp(wait_tab[k].port, port, 8)) break;
+    return k;
+}
+
+/* bytes of the message c is in went out for certain */
+static void msg_kept(const conn *c, u32 msg)
+{
+    u32 k;
+    for (k = 0; k < nwait; k++) if (wait_tab[k].slot == (int)(c - tab) && wait_tab[k].msg == msg) wait_tab[k].kept = 1;
+}
+
+/* a send was just added to c (fresh: it began a message); not_yet: its outcome is still to come */
+static void unsure_add(const conn *c, const ring_rec *r, u16 id, u32 n, int fresh, int not_yet)
+{
+    int kept = !fresh, slot = (int)(c - tab);
+    u32 k;
+    if (id && r->b == 0xffffffffu && r->a && (k = unsure_find(r->port, id)) < nwait) {  /* more of the same send */
+        wait_tab[k].bytes += n;
+        wait_tab[k].end = r->a + n;
+        return;
+    }
+    /* the rest of the same send may come with its outcome known; else the id is used again */
+    if (id && (k = unsure_find(r->port, id)) < nwait && (not_yet || fresh || wait_tab[k].slot != slot || wait_tab[k].msg != c->n_out))
+        unsure_drop(k);
+    if (!not_yet) { msg_kept(c, c->n_out); return; }
+    if (nwait == wait_cap && wait_cap < UNSURE_MAX) {
+        u32 cap = wait_cap ? wait_cap * 2 : 64;
+        unsure *t = rt_alloc(cap * sizeof *t);
+        if (t) {
+            if (nwait) memcpy(t, wait_tab, nwait * sizeof *t);
+            rt_free(wait_tab);
+            wait_tab = t;
+            wait_cap = cap;
+        }
+    }
+    if (!wait_cap) return;
+    if (nwait == wait_cap) unsure_drop(0);
+    for (k = 0; k < nwait; k++) if (wait_tab[k].slot == slot && wait_tab[k].msg == c->n_out) kept = wait_tab[k].kept;
+    memset(&wait_tab[nwait], 0, sizeof *wait_tab);
+    memcpy(wait_tab[nwait].port, r->port, 8);
+    wait_tab[nwait].id = id; wait_tab[nwait].slot = slot; wait_tab[nwait].kept = kept;
+    wait_tab[nwait].msg = c->n_out; wait_tab[nwait].bytes = n;
+    wait_tab[nwait].end = r->a + n;
+    nwait++;
+}
+
+/* a REC_NET_SENT: what was counted too much */
+static u32 unsure_end(const ring_rec *r, u16 id)
+{
+    u32 k = unsure_find(r->port, id), back, j;
+    unsure u;
+    conn *c;
+    if (r->b == 0xffffffffu || k == nwait) return 0;
+    u = wait_tab[k];
+    unsure_drop(k);
+    back = r->b < u.end ? u.end - r->b : 0;
+    if (back > u.bytes) back = u.bytes;
+    if (u.slot < 0) return back;
+    c = &tab[u.slot];
+    if (back < u.bytes) msg_kept(c, u.msg);
+    c->b_out -= back < c->b_out ? back : c->b_out;
+    if (c->head_out == 1 && u.msg == c->n_out) {            /* the request shown */
+        c->total -= back < c->total ? back : c->total;
+        if (c->nhead > c->total) c->nhead = c->total;
+    }
+    if (back < u.bytes || u.kept || !u.bytes) return back;
+    for (j = 0; j < nwait; j++) if (wait_tab[j].slot == u.slot && wait_tab[j].msg == u.msg) return back;
+    /* nothing of that message went out: it was none */
+    if (u.msg == c->n_out) {
+        if (c->head_out == 1) c->head_out = -1;
+        if (c->dir == 1) c->dir = -1;
+    }
+    for (j = 0; j < nwait; j++) if (wait_tab[j].slot == u.slot && wait_tab[j].msg > u.msg) wait_tab[j].msg--;
+    if (c->n_out) c->n_out--;
+    return back;
 }
 
 static int is_loopback(const u8 *sa)
@@ -133,37 +227,39 @@ static void dev_name(char *out, u32 cap, const u8 *p, u32 n)
     if (!k) copy_str(out, "USB device", cap);
 }
 
-void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
+u32 conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
 {
     char nm[64];
     int i;
     nm[0] = 0;
     /* a call that failed sent nothing (its record keeps the bytes; ~0: still under way) */
-    if ((r->type == REC_NET_SEND || r->type == REC_WRITE) && !r->b && r->a) return;
+    if (r->type == REC_WRITE && !r->b && r->a) return 0;
+    if (r->type == REC_NET_SENT) return r->dlen < sizeof(tick_net) ? 0 : unsure_end(r, ((const tick_net *)p)->pad);
     if (r->type >= REC_NET_OPEN && r->type <= REC_NET_CLOSE) {
         const tick_net *ni = (const tick_net *)p;
-        u32 id = 0;
-        int local, tls = r->port[0] == 't';
+        u32 id = 0, n, before;
+        conn *c;
+        int out = r->type == REC_NET_SEND, local, tls = r->port[0] == 't';
         sbuf b;
-        if (r->dlen < sizeof *ni) return;
+        if (r->dlen < sizeof *ni) return 0;
         if (r->type == REC_NET_OPEN || r->type == REC_NET_CLOSE) {
             int at = -1;
             for (i = 0; i < 16; i++) {
                 if (!memcmp(far_open[i].port, r->port, 8)) { at = i; break; }
                 if (at < 0 && !far_open[i].port[0]) at = i;
             }
-            if (at < 0) return;
+            if (at < 0) return 0;
             far_open[at].port[0] = 0;
             if (r->type == REC_NET_CLOSE || !r->a || tls || ni->proto != 6 || !(ni->remote[0] || ni->remote[1]) ||
-                is_loopback(ni->remote)) return;
+                is_loopback(ni->remote)) return 0;
             sb_init(&b, 64);
             recev_addr(&b, ni->remote);
             copy_str(far_open[at].name, b.p ? b.p : "?", sizeof far_open[at].name);
             sb_free(&b);
             memcpy(far_open[at].port, r->port, 8);
-            return;
+            return 0;
         }
-        if (r->type != REC_NET_SEND && r->type != REC_NET_RECV) return;
+        if (r->type != REC_NET_SEND && r->type != REC_NET_RECV) return 0;
         for (i = 1; i < 8 && r->port[i]; i++) id = id * 10 + (u32)(r->port[i] - '0');
         local = is_loopback(ni->remote);
         if (local && ni->proto == 17) copy_str(nm, "This PC", sizeof nm);  /* a program waking itself: any port */
@@ -174,11 +270,16 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
             put(nm, sizeof nm, b.p ? b.p : "?");
             sb_free(&b);
         } else copy_str(nm, "Network", sizeof nm);
-        if (r->dlen > sizeof *ni)
-            saw(nm, ni->proto == 6 && !local, ni->proto == 6 || (!local && !is_broadcast(ni->remote)));
+        n = r->dlen - (u32)sizeof *ni;
+        if (out) n = ring_send_bytes(r, n);
+        if (!n) return 0;
+        saw(nm, ni->proto == 6 && !local, ni->proto == 6 || (!local && !is_broadcast(ni->remote)));
         if (tls) put(nm, sizeof nm, " (TLS)");
-        add(find(nm, local, now), id * 2 + (u32)tls, r->type == REC_NET_SEND, p + sizeof *ni, r->dlen - (u32)sizeof *ni, now);
-        return;
+        c = find(nm, local, now);
+        before = c->n_out;
+        add(c, id * 2 + (u32)tls, out, p + sizeof *ni, n, now);
+        if (out) unsure_add(c, r, ni->pad, n, c->n_out != before, r->b == 0xffffffffu && ni->pad);
+        return 0;
     }
     if (r->port[0] == 'u') {
         int known;
@@ -187,30 +288,36 @@ void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
         if (r->type == REC_OPEN) {
             if (!known && ndev < 64) memcpy(dev[i = ndev++].port, r->port, 8);
             if (i < 64) dev_name(dev[i].name, sizeof dev[i].name, p, r->dlen);
-            return;
+            return 0;
         }
         name = known ? dev[i].name : "USB device";
-        saw(name, 1, 1);
-        if (r->type == REC_USB_XFER) { add(find(name, 0, now), r->handle, !(r->b & 0x80), p, r->dlen, now); return; }
+        if (r->type == REC_USB_XFER) {
+            if (r->dlen) saw(name, 1, 1);
+            add(find(name, 0, now), r->handle, !(r->b & 0x80), p, r->dlen, now);
+            return 0;
+        }
         if (r->type == REC_USB_CTRL) {
             int in;
-            if (r->dlen < 8) return;
+            if (r->dlen < 8) return 0;
             in = (p[0] & 0x80) != 0;
+            saw(name, 1, 1);
             if (in || r->dlen == 8) add(find(name, 0, now), r->handle, 1, p, 8, now);   /* the request itself */
             if (r->dlen > 8) add(find(name, 0, now), r->handle, !in, p + 8, r->dlen - 8, now);
-            return;
+            return 0;
         }
         if (r->type == REC_IOCTL) {
-            if (r->b > r->dlen || r->c > r->dlen - r->b) return;
+            if (r->b > r->dlen || r->c > r->dlen - r->b) return 0;
+            if (r->b + r->c) saw(name, 1, 1);
             add(find(name, 0, now), r->handle, 1, p, r->b, now);
             add(find(name, 0, now), r->handle, 0, p + r->b, r->c, now);
-            return;
+            return 0;
         }
     }
     if (name && (r->type == REC_READ || r->type == REC_WRITE)) {
-        saw(name, 1, 1);
+        if (r->dlen) saw(name, 1, 1);
         add(find(name, 0, now), r->handle, r->type == REC_WRITE, p, r->dlen, now);
     }
+    return 0;
 }
 
 static int before(const conn *a, const conn *b, u32 now)

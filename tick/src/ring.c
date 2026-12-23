@@ -112,22 +112,28 @@ static int ring_look(ring_hdr *h, u32 t, sent_rec *s, u32 *len)
     return 1;
 }
 
-int ring_sent(ring_hdr *h, u32 *sent)
+u32 ring_send_bytes(const ring_rec *r, u32 n)
 {
-    static struct { ring_hdr *h; u32 at, handle, sent; u16 id; } last;  /* one long send is many records */
+    if (r->b == 0xffffffffu) return n;
+    if (!r->b && r->a) return 0;
+    return r->a == n && r->b < n ? r->b : n;
+}
+
+int ring_sent(ring_reader *rd, ring_hdr *h, u32 *sent)
+{
     sent_rec a, b;
     u32 t = h->tail, len, i, end = 1024;
     int told = 0;
     if (!ring_look(h, t, &a, &len) || a.r.type != REC_NET_SEND || a.r.b != 0xffffffffu || !a.n.pad) return 0;
-    if (last.sent != 0xffffffffu && last.h == h && last.id == a.n.pad && last.handle == a.r.handle && last.at - t <= h->size) {
-        *sent = last.sent;
+    if (rd->last.id == a.n.pad && rd->last.sent != 0xffffffffu && rd->last.handle == a.r.handle && rd->last.at - t <= h->size) {
+        *sent = rd->last.sent;
         return 1;
     }
     for (i = 0, t += len; i < end; i++, t += len) {
         if (!ring_look(h, t, &b, &len)) return told ? 1 : 2;
         if (b.r.type == REC_NET_SENT && b.n.pad == a.n.pad && b.r.handle == a.r.handle) {
-            last.h = h; last.at = t; last.handle = a.r.handle; last.id = a.n.pad;
-            *sent = last.sent = b.r.b;
+            rd->last.at = t; rd->last.handle = a.r.handle; rd->last.id = a.n.pad;
+            *sent = rd->last.sent = b.r.b;
             if (b.r.b != 0xffffffffu) return 1;
             told = 1;                       /* on its way: is the end of it here too? */
             end = i + 64;

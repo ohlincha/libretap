@@ -1,5 +1,6 @@
 """Answers every chunk with three times its bytes; keeps what each connection received and sent.
-Usage: python3 -I fake_bulk_server.py PORT SECONDS OUTDIR   (OUTDIR/N.in = from the program, N.out = to it)"""
+Usage: python3 -I fake_bulk_server.py PORT SECONDS OUTDIR   (OUTDIR/N.in = from the program, N.out = to it)
+After a chunk that starts with HOLD it reads nothing for 3 s."""
 import socket, sys, time
 srv = socket.create_server(("127.0.0.1", int(sys.argv[1])))
 srv.settimeout(1)
@@ -19,5 +20,7 @@ while time.time() < end:
                 fi.write(d)
                 c.sendall(bytes(b ^ 0x55 for b in d) * 3)
                 fo.write(bytes(b ^ 0x55 for b in d) * 3)
+                if d.startswith(b"HOLD"):
+                    time.sleep(3)
             except OSError:
                 break
