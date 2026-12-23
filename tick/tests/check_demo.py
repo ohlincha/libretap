@@ -12,5 +12,5 @@ out = [x for x in b["out"].decode("latin1").replace("\n", "").split("\r") if x]
 ans = [x for x in b["in"].decode("latin1").replace("\n", "").split("\r") if x]
 read = [x for x in ans if x.startswith("M ")]
 print("   %s: %d commands, %d answers, %d readings, lost %d; first %s" % (src, len(out), len(ans), len(read), lost, out[:3]))
-ok = len(read) >= least and not lost and abs(len(out) - len(ans)) <= 1 and any(x.startswith("GAIN 4") for x in out)
+ok = len(read) >= least and not lost and abs(len(out) - len(ans)) <= 1 and (src != "net" or any(x.startswith("GAIN 4") for x in out))   # serial: sent before Tick came
 sys.exit(0 if ok else 1)
