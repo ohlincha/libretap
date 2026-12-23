@@ -2574,6 +2574,18 @@ __declspec(dllexport) void WINAPI TickInit(void)
     m = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name);
     if (!m) return;
     R = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
+    if (!R) {   /* no 4 MB in one piece free in this program: use the first 1 MB, unless a hook uses the ring already */
+        R = MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(ring_hdr) + RING_SMALL);
+        if (R && R->magic == RING_MAGIC && R->version == RING_VERSION && R->size > RING_SMALL) {
+            sb_init(&b, 40);
+            sb_str(&b, "TickHookIn_");
+            sb_u32(&b, GetCurrentProcessId());
+            m = OpenEventA(SYNCHRONIZE, FALSE, b.p);
+            sb_free(&b);
+            if (m || R->reserve) { UnmapViewOfFile(R); R = 0; return; }
+            R->size = RING_SMALL;           /* nothing written yet: Tick reads the size with each record */
+        }
+    }
     if (!R || R->magic != RING_MAGIC || R->version != RING_VERSION) { R = 0; return; }
     attached = R->pad[0] == 2;
     use_qpc = QueryPerformanceFrequency(&f) && f.QuadPart > 1000;

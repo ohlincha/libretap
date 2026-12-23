@@ -864,7 +864,6 @@ int main(int argc, char **argv)
                 }
             }
         }
-        session_flush_if_due();
         if (until_exit && started_prog && !listener_running()) quit = 1;
     }
     listener_detach_all();

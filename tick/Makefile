@@ -28,7 +28,7 @@ LDFLAGS := -nostdlib -mwindows -Wl,-e,_TickMain@0 $(OSVER) -Wl,--disable-dynamic
 LIBS := -lkernel32 -luser32 -lgdi32 -lcomdlg32
 DLLFLAGS := -shared -nostdlib -Wl,-e,_DllMain@12 -Wl,--kill-at $(OSVER) -s
 
-SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c
+SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c src/conn.c
 OBJ := $(SRC:src/%.c=$(B)/%.o) $(B)/tick.res.o $(B)/hook.res.o
 SOBJ := $(SRC:src/%.c=$(B)/screen/%.o) $(B)/screen/tick.res.o
 CFLAGS64 := -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
@@ -88,6 +88,11 @@ test: | $(B)
 	mkdir -p $(B)/testout
 	$(B)/test_core $(B)/testout
 	python3 -I tests/verify_png.py $(B)/testout
+
+# Tick with a slow "USB stick" for tests/wine-test-load.sh (never shipped)
+slow-stick: $(OBJ)
+	$(CC) $(CFLAGS) -DTICK_TEST_SLOW_FLUSH=8000 -c -o $(B)/slow_plat.o src/plat_win.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $(B)/Tick-slow.exe $(filter-out $(B)/plat_win.o,$(OBJ)) $(B)/slow_plat.o $(LIBS)
 
 clean:
 	rm -rf $(B)

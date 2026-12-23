@@ -1,0 +1,254 @@
+/* conn.c - see conn.h */
+#include "conn.h"
+
+#define PAUSE_MS 500            /* a serial line quiet for this long: the next bytes are a new message */
+
+static conn tab[CONN_MAX];
+static int ntab;
+static struct { char port[8]; char name[24]; } dev[64];
+static int ndev;
+
+void conn_reset(void) { ntab = ndev = 0; }
+
+static void put(char *out, u32 cap, const char *s) { cat_str(out, s, cap); }
+
+static void putu(char *out, u32 cap, u32 v)
+{
+    char d[12];
+    int i = 11;
+    d[11] = 0;
+    do d[--i] = (char)('0' + v % 10), v /= 10; while (v);
+    put(out, cap, d + i);
+}
+
+static conn *find(const char *name, int local, u32 now)
+{
+    int i, old = 0;
+    for (i = 0; i < ntab; i++) if (!strcmp(tab[i].name, name)) return &tab[i];
+    if (ntab < CONN_MAX) i = ntab++;
+    else {                      /* full: the one quiet for the longest time makes room */
+        for (i = 1; i < ntab; i++) if (now - tab[i].t > now - tab[old].t) old = i;
+        i = old;
+    }
+    memset(&tab[i], 0, sizeof tab[i]);
+    copy_str(tab[i].name, name, sizeof tab[i].name);
+    tab[i].local = local;
+    tab[i].dir = tab[i].head_out = -1;
+    return &tab[i];
+}
+
+static void add(conn *c, u32 id, int out, const u8 *p, u32 n, u32 now)
+{
+    int fresh = c->dir != out || c->id != id || now - c->t > PAUSE_MS;
+    if (!n) return;
+    if (fresh) {
+        if (out) c->n_out++; else c->n_in++;
+        if (out || c->head_out != 1) { c->nhead = c->total = 0; c->head_out = out; }
+    }
+    if (c->head_out == out) {
+        u32 k = CONN_HEAD - c->nhead < n ? CONN_HEAD - c->nhead : n;
+        memcpy(c->head + c->nhead, p, k);
+        c->nhead += k;
+        c->total += n;
+    }
+    if (out) c->b_out += n; else c->b_in += n;
+    c->dir = out;
+    c->id = id;
+    c->t = now;
+}
+
+static int is_loopback(const u8 *sa)
+{
+    u16 fam = (u16)(sa[0] | sa[1] << 8);
+    int i;
+    if (fam == 2) return sa[4] == 127;
+    if (fam != 23 && fam != 10) return 0;
+    for (i = 8; i < 18; i++) if (sa[i]) break;
+    if (i == 18 && sa[18] == 0xff && sa[19] == 0xff) return sa[20] == 127;      /* ::ffff:127.x */
+    for (i = 8; i < 23; i++) if (sa[i]) return 0;
+    return sa[23] == 1;
+}
+
+/* "\\?\usb#vid_0403&pid_6001#..." -> "USB 0403:6001"; "\Device\FLIT0" -> "FLIT0" */
+static void dev_name(char *out, u32 cap, const u8 *p, u32 n)
+{
+    u32 i, k = 0, from = 0;
+    for (i = 0; i + 17 <= n; i++)
+        if ((p[i] | 32) == 'v' && (p[i + 1] | 32) == 'i' && (p[i + 2] | 32) == 'd' && p[i + 3] == '_' && p[i + 8] == '&' &&
+            (p[i + 9] | 32) == 'p' && p[i + 12] == '_') {
+            copy_str(out, "USB ", cap);
+            for (k = 0; k < 4; k++) { out[4 + k] = (char)p[i + 4 + k]; out[9 + k] = (char)p[i + 13 + k]; }
+            out[8] = ':';
+            out[13] = 0;
+            return;
+        }
+    for (i = 0; i < n && p[i]; i++) if (p[i] == '\\' || p[i] == '/') from = i + 1;
+    for (i = from; i < n && p[i] && k + 1 < cap; i++) out[k++] = (char)p[i];
+    out[k] = 0;
+    if (!k) copy_str(out, "USB device", cap);
+}
+
+void conn_record(const ring_rec *r, const u8 *p, const char *name, u32 now)
+{
+    char nm[64];
+    int i;
+    nm[0] = 0;
+    if (r->type >= REC_NET_OPEN && r->type <= REC_NET_CLOSE) {
+        const tick_net *ni = (const tick_net *)p;
+        u32 id = 0;
+        int local, tls = r->port[0] == 't';
+        sbuf b;
+        if (r->dlen < sizeof *ni || (r->type != REC_NET_SEND && r->type != REC_NET_RECV)) return;
+        for (i = 1; i < 8 && r->port[i]; i++) id = id * 10 + (u32)(r->port[i] - '0');
+        local = is_loopback(ni->remote);
+        if (local && ni->proto == 17) copy_str(nm, "This PC", sizeof nm);  /* a program waking itself: any port */
+        else if (ni->remote[0] || ni->remote[1]) {
+            sb_init(&b, 64);
+            recev_addr(&b, ni->remote);
+            if (local) copy_str(nm, "This PC ", sizeof nm);
+            put(nm, sizeof nm, b.p ? b.p : "?");
+            sb_free(&b);
+        } else copy_str(nm, "Network", sizeof nm);
+        if (tls) put(nm, sizeof nm, " (TLS)");
+        add(find(nm, local, now), id * 2 + (u32)tls, r->type == REC_NET_SEND, p + sizeof *ni, r->dlen - (u32)sizeof *ni, now);
+        return;
+    }
+    if (r->port[0] == 'u') {
+        int known;
+        for (i = 0; i < ndev; i++) if (!memcmp(dev[i].port, r->port, 8)) break;
+        known = i < ndev;
+        if (r->type == REC_OPEN) {
+            if (!known && ndev < 64) memcpy(dev[i = ndev++].port, r->port, 8);
+            if (i < 64) dev_name(dev[i].name, sizeof dev[i].name, p, r->dlen);
+            return;
+        }
+        name = known ? dev[i].name : "USB device";
+        if (r->type == REC_USB_XFER) { add(find(name, 0, now), r->handle, !(r->b & 0x80), p, r->dlen, now); return; }
+        if (r->type == REC_USB_CTRL) {
+            int in;
+            if (r->dlen < 8) return;
+            in = (p[0] & 0x80) != 0;
+            if (in || r->dlen == 8) add(find(name, 0, now), r->handle, 1, p, 8, now);   /* the request itself */
+            if (r->dlen > 8) add(find(name, 0, now), r->handle, !in, p + 8, r->dlen - 8, now);
+            return;
+        }
+        if (r->type == REC_IOCTL) {
+            if (r->b > r->dlen || r->c > r->dlen - r->b) return;
+            add(find(name, 0, now), r->handle, 1, p, r->b, now);
+            add(find(name, 0, now), r->handle, 0, p + r->b, r->c, now);
+            return;
+        }
+    }
+    if (name && (r->type == REC_READ || r->type == REC_WRITE))
+        add(find(name, 0, now), r->handle, r->type == REC_WRITE, p, r->dlen, now);
+}
+
+static int before(const conn *a, const conn *b, u32 now)
+{
+    u32 x = (now - a->t) / 1000, y = (now - b->t) / 1000;
+    if (a->local != b->local) return !a->local;
+    if (x != y) return x < y;
+    return strcmp(a->name, b->name) < 0;
+}
+
+int conn_rows(conn *out, int max, u32 now)
+{
+    int i, j, n = 0;
+    for (i = 0; i < ntab; i++) {
+        for (j = n; j > 0 && before(&tab[i], &out[j - 1], now); j--) if (j < max) out[j] = out[j - 1];
+        if (j < max) { out[j] = tab[i]; if (n < max) n++; }
+    }
+    return ntab;
+}
+
+static void peer_of(char *out, u32 cap, const char *name)
+{
+    int i, last = -1, dots = 0;
+    copy_str(out, name, cap);
+    for (i = 0; out[i]; i++) { if (out[i] == ':') last = i; dots += out[i] == '.' || out[i] == ']'; }
+    if (last > 0 && dots) out[last] = 0;        /* an address: without its port number */
+}
+
+u32 conn_total(char *peer, u32 cap, int *peers)
+{
+    int i, j, best = -1, real = 0;
+    u32 sum = 0;
+    char a[64], b[64];
+    peer[0] = 0;
+    *peers = 0;
+    for (i = 0; i < ntab; i++) real |= !tab[i].local;
+    for (i = 0; i < ntab; i++) {
+        if (tab[i].local && real) continue;
+        sum += tab[i].n_out + tab[i].n_in;
+        if (best < 0 || tab[i].n_out + tab[i].n_in > tab[best].n_out + tab[best].n_in) best = i;
+        peer_of(a, sizeof a, tab[i].name);
+        for (j = 0; j < i; j++) {
+            if (tab[j].local && real) continue;
+            peer_of(b, sizeof b, tab[j].name);
+            if (!strcmp(a, b)) break;
+        }
+        if (j == i) ++*peers;
+    }
+    if (best >= 0) peer_of(peer, cap, tab[best].name);
+    return sum;
+}
+
+void conn_text(char *out, u32 cap, const conn *c)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    u32 i, end, k = 0, first = 0;
+    int text;
+    out[0] = 0;
+    if (c->head_out < 0 || !c->nhead) return;
+    if (!c->head_out) copy_str(out, "received: ", cap);
+    k = (u32)strlen(out);
+    while (first < c->nhead && (c->head[first] == '\r' || c->head[first] == '\n')) first++;
+    for (end = first; end < c->nhead && c->head[end] != '\r' && c->head[end] != '\n'; end++) ;
+    text = end > first;
+    for (i = first; i < end; i++) if ((c->head[i] < 0x20 || c->head[i] > 0x7e) && c->head[i] != '\t') text = 0;
+    if (text) {
+        for (i = first; i < end && k + 4 < cap; i++) out[k++] = c->head[i] == '\t' ? ' ' : (char)c->head[i];
+        out[k] = 0;
+        if (i < end || (end == CONN_HEAD && c->total > end)) put(out, cap, "...");
+        return;
+    }
+    for (i = 0; i < c->nhead && i < 12 && k + 7 < cap; i++) {
+        if (i) out[k++] = ' ';
+        out[k++] = hx[c->head[i] >> 4];
+        out[k++] = hx[c->head[i] & 15];
+    }
+    out[k] = 0;
+    if (c->total > i) put(out, cap, "...");
+}
+
+void conn_num(char *out, u32 cap, u32 n)
+{
+    char d[12];
+    u32 i, len, k = 0;
+    d[0] = 0;
+    putu(d, sizeof d, n);
+    len = (u32)strlen(d);
+    for (i = 0; i < len && k + 2 < cap; i++) {
+        if (i && (len - i) % 3 == 0) out[k++] = ',';
+        out[k++] = d[i];
+    }
+    out[k] = 0;
+}
+
+void conn_bytes(char *out, u32 cap, u64 n)
+{
+    u32 kb = (u32)(n >> 10);
+    out[0] = 0;
+    if (n < 10240) { putu(out, cap, (u32)n); put(out, cap, " B"); }
+    else if (kb < 10240) { putu(out, cap, kb); put(out, cap, " KB"); }
+    else { putu(out, cap, kb >> 10); put(out, cap, " MB"); }
+}
+
+void conn_ago(char *out, u32 cap, u32 ms)
+{
+    out[0] = 0;
+    if (ms < 1000) { put(out, cap, "now"); return; }
+    ms /= 1000;
+    putu(out, cap, ms < 60 ? ms : ms < 3600 ? ms / 60 : ms / 3600);
+    put(out, cap, ms < 60 ? " s ago" : ms < 3600 ? " min ago" : " h ago");
+}

@@ -15,7 +15,9 @@
 #define RING_V1_HDR  64u            /* version 1 (Tick 0.5-0.7): 64-byte header, records otherwise the same.
                                      * A hook loaded by an older Tick stays in the program until it ends and
                                      * keeps writing version-1 records; Tick reads them (launch.c make_ring) */
-#define RING_DATA    (1u << 20)     /* 1 MB */
+#define RING_DATA    (4u << 20)     /* 4 MB: over a second at 3 MB/s, and bursts of 1 MB (1 MB until Tick 0.9.6) */
+#define RING_SMALL   (1u << 20)     /* when there is no room for that in Tick or in the program; also older Ticks' size.
+                                     * The hooks go by ring_hdr.size, never by these */
 #define RING_DONE    0x80000000u
 #define RING_MAXREC  (64u * 1024)   /* larger payloads are split */
 

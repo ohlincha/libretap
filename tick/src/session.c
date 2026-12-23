@@ -1,7 +1,8 @@
 /* session.c - the session folder: session.json, events.jsonl, frames/, files/
- * (format: docs/FORMAT.md).  events.jsonl is appended line by line and
- * flushed at least once a second, so a crash or a pulled USB stick leaves a
- * readable session. */
+ * (format: docs/FORMAT.md).  Event lines go to a queue in memory; a thread
+ * of its own appends them to events.jsonl a few times a second and flushes
+ * about once a second, so a crash or a pulled USB stick leaves a readable
+ * session, and a slow stick never holds up the threads that make events. */
 #include "core.h"
 
 volatile long g_frames_stored, g_mark_n, g_sync_n;
@@ -15,7 +16,18 @@ static void *hev;
 static char root[TICK_PATH], dir[TICK_PATH];
 static u64 started_us, ended_us, bytes;
 static u32 last_flush;
-static int write_failed, dirty;
+static volatile int write_failed;
+
+/* the queue: chunks of whole lines, written in order by writer() */
+#define CHUNK (64u * 1024)
+typedef struct chunk { struct chunk *next; u32 len, cap, lines; } chunk;     /* followed by the text */
+static chunk *q_head, *q_tail, *q_spare;
+static u32 q_mem, q_max;                /* bytes of the chunks not yet written; the most allowed */
+static u32 dropped, lost_total;
+static int json_dirty, flush_now;
+static volatile int closing;
+static void *wake, *writer_thread;
+static int broken_line, dirty;          /* the writer's own */
 static char note[256];
 static char capture_proc[TICK_PATH];
 
@@ -42,12 +54,10 @@ const char *session_root(void) { return root; }
 u32 session_bytes_kb(void) { return (u32)(bytes >> 10); }
 
 
-static void write_session_json(void)
+static void render_session_json(sbuf *out)
 {
     sbuf b;
     char host[64];
-    char path[TICK_PATH];
-    void *h;
     int i;
 
     sb_init(&b, 2048);
@@ -104,19 +114,97 @@ static void write_session_json(void)
         sb_json(&b, u.p, u.len);
         sb_free(&u);
     }
+    if (lost_total) { sb_str(&b, ",\n  \"lost\": "); sb_u32(&b, lost_total); }
     sb_str(&b, "\n}\n");
+    *out = b;
+}
 
+static void write_session_json(const sbuf *b)
+{
+    char path[TICK_PATH];
+    void *h;
+    if (b->oom) return;
     copy_str(path, dir, TICK_PATH);
     cat_str(path, "session.json", TICK_PATH);
     h = pf_create(path, 0);
     if (h) {
-        if (!pf_write(h, b.p, b.len)) write_failed = 1;
+        if (!pf_write(h, b->p, b->len)) write_failed = 1;
         pf_flush(h);
         pf_close(h);
     } else write_failed = 1;
-    sb_free(&b);
 }
 
+/* writes what is queued; 1 if there was anything */
+static int write_pass(void)
+{
+    chunk *c, *next;
+    sbuf j;
+    int js, urgent, did;
+    lock();
+    c = q_head;
+    q_head = q_tail = 0;
+    js = json_dirty;
+    json_dirty = 0;
+    urgent = flush_now;
+    flush_now = 0;
+    if (js) render_session_json(&j);
+    unlock();
+    did = c || js;
+    for (; c; c = next) {
+        next = c->next;
+        /* a write that failed may have left half a line: end it, or the next one would be unreadable too */
+        if ((broken_line && !pf_write(hev, "\n", 1)) || !pf_write(hev, c + 1, c->len)) {
+            write_failed = 1;
+            broken_line = 1;
+            lock();
+            dropped += c->lines;
+            unlock();
+        } else { broken_line = 0; dirty = 1; }
+        lock();
+        q_mem -= c->cap;
+        if (!q_spare && c->cap == CHUNK) { q_spare = c; c = 0; }
+        unlock();
+        rt_free(c);
+    }
+    if (js) { write_session_json(&j); sb_free(&j); }
+    if (dirty && (urgent || p_ms() - last_flush >= 1000)) {
+        pf_flush(hev);
+        dirty = 0;
+        last_flush = p_ms();            /* after the flush: a slow stick is not flushed without a pause */
+    }
+    return did;
+}
+
+static void writer(void)
+{
+    for (;;) {
+        int end = closing;              /* read before the pass: nothing is queued once it is set */
+        if (!write_pass() && end) return;
+        if (!end) p_event_wait(wake, 250);
+    }
+}
+
+/* under the lock; keep: a mark, a status or an error still fits when data no longer does */
+static int enqueue(const char *p, u32 n, int keep)
+{
+    chunk *c = q_tail;
+    if (!c || c->cap - c->len < n) {
+        u32 cap = n > CHUNK ? n : CHUNK;
+        if (q_mem + cap > q_max + (keep ? 1u << 20 : 0)) return 0;
+        if (cap == CHUNK && q_spare) { c = q_spare; q_spare = 0; }
+        else if (!(c = rt_alloc((u32)sizeof *c + cap))) return 0;
+        c->next = 0;
+        c->len = c->lines = 0;
+        c->cap = cap;
+        q_mem += cap;
+        if (q_tail) q_tail->next = c; else q_head = c;
+        q_tail = c;
+    }
+    memcpy((char *)(c + 1) + c->len, p, n);
+    c->len += n;
+    c->lines++;
+    return 1;
+}
 
 /* try to create <base>\<name> with an events.jsonl in it */
 static int try_root(const char *base)
@@ -213,9 +301,21 @@ int session_start(char *err, u32 errcap)
         return 0;
     }
     session_mkdir("frames");
-    active = 1;
-    write_session_json();
+    {
+        sbuf j;
+        render_session_json(&j);
+        write_session_json(&j);
+        sb_free(&j);
+    }
     last_flush = p_ms();
+    q_max = p_ram_mb() / 4;             /* a quarter of the memory, 16 to 64 MB */
+    q_max = (q_max < 16 ? 16 : q_max > 64 ? 64 : q_max) << 20;
+    dropped = lost_total = 0;
+    json_dirty = flush_now = closing = broken_line = dirty = 0;
+    if (!wake) wake = p_event();
+    writer_thread = 0;
+    if (wake) p_thread(writer, &writer_thread);     /* not started: ev_end writes itself */
+    active = 1;
     unlock();
 
     sb_init(&b, 256);
@@ -233,10 +333,20 @@ void session_stop(void)
     lock();
     active = 0;
     ended_us = clock_now_us();
+    json_dirty = 1;
+    unlock();
+    closing = 1;
+    if (writer_thread) {
+        p_event_set(wake);
+        p_join(writer_thread);
+        writer_thread = 0;
+    } else write_pass();
+    lock();
     pf_flush(hev);
     pf_close(hev);
     hev = 0;
-    write_session_json();
+    rt_free(q_spare);
+    q_spare = 0;
     {
         int i;
         for (i = 0; i < nsrc; i++) { rt_free(srcs[i].json); srcs[i].json = 0; }
@@ -245,11 +355,20 @@ void session_stop(void)
     unlock();
 }
 
+/* something is queued: wake the writer, or write here when it could not be started */
+static void kick(void)
+{
+    if (writer_thread) p_event_set(wake);
+    else { lock(); if (active) write_pass(); unlock(); }
+}
+
+static void changed(void) { if (active) json_dirty = 1; }       /* session.json, at the writer's next pass */
+
 void session_set_note(const char *n)
 {
     lock();
     copy_str(note, n, sizeof note);
-    if (active) write_session_json();
+    changed();
     unlock();
 }
 
@@ -275,23 +394,20 @@ static int has_kind(const sbuf *b, const char *kind)
 
 void ev_end(sbuf *b)
 {
-    int urgent;
+    int keep, go = 0;
     sb_str(b, "}\n");
-    if (b->oom) return;
-    urgent = has_kind(b, "mark") || has_kind(b, "sync") || has_kind(b, "error");
+    /* marks, syncs and errors are written and flushed at once, everything else at most about 1 s later */
+    keep = !b->oom && (has_kind(b, "mark") || has_kind(b, "sync") || has_kind(b, "error"));
     lock();
-    if (active && hev) {
-        u32 now = p_ms();
-        if (!pf_write(hev, b->p, b->len)) write_failed = 1;
-        else { bytes += b->len; dirty = 1; }
-        /* marks and syncs are flushed at once, everything else at most 1 s later */
-        if (urgent || now - last_flush >= 1000) {
-            pf_flush(hev);
-            last_flush = now;
-            dirty = 0;
-        }
+    if (active) {
+        if (!b->oom && enqueue(b->p, b->len, keep || has_kind(b, "status"))) {
+            bytes += b->len;
+            if (keep) flush_now = 1;
+            go = keep || q_mem > CHUNK || !writer_thread;
+        } else dropped++;
     }
     unlock();
+    if (go) kick();
 }
 
 void ev_status(const char *kind, const char *text)
@@ -316,7 +432,7 @@ int session_has_source(const char *id)
 
 void session_add_source(const char *id, const char *json)
 {
-    int i;
+    int i, wakeup = 0;
     lock();
     for (i = 0; i < nsrc; i++) if (strcmp(srcs[i].id, id) == 0) break;
     if (i == nsrc && nsrc < MAXSRC && active) {
@@ -326,10 +442,12 @@ void session_add_source(const char *id, const char *json)
             memcpy(srcs[nsrc].json, json, n);
             copy_str(srcs[nsrc].id, id, sizeof srcs[nsrc].id);
             nsrc++;
-            write_session_json();
+            json_dirty = 1;
+            wakeup = 1;
         }
     }
     unlock();
+    if (wakeup) kick();
 }
 
 void session_mkdir(const char *rel)
@@ -358,24 +476,32 @@ int session_write_file(const char *rel, const void *p, u32 n)
     return 1;
 }
 
-/* called about once a second by the window: flush a quiet events.jsonl */
-void session_flush_if_due(void)
+u32 session_pending_kb(void) { return q_mem >> 10; }
+
+u32 session_take_dropped(void)
+{
+    u32 n;
+    lock();
+    n = dropped;
+    dropped = 0;
+    unlock();
+    return n;
+}
+
+void session_add_lost(u32 n)
 {
     lock();
-    if (active && dirty && p_ms() - last_flush >= 1000) {
-        pf_flush(hev);
-        last_flush = p_ms();
-        dirty = 0;
-    }
+    lost_total += n;
     unlock();
 }
 
+u32 session_lost(void) { return lost_total; }
 int session_write_failed(void) { return write_failed; }
 
 void session_set_capture(const char *process)
 {
     lock();
     copy_str(capture_proc, process, sizeof capture_proc);
-    if (active) write_session_json();
+    changed();
     unlock();
 }

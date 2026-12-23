@@ -12,7 +12,7 @@
 #define PSEP "/"
 #endif
 
-#define TICK_VERSION "0.9.6"
+#define TICK_VERSION "0.9.7"
 #ifdef TICK_SCREEN_ONLY
 #define TICK_NAME    "TickEyes " TICK_VERSION
 #else
@@ -67,7 +67,12 @@ int session_has_source(const char *id);
 int session_write_file(const char *rel, const void *p, u32 n);
 void session_mkdir(const char *rel);
 u32 session_bytes_kb(void);
-void session_flush_if_due(void);
+/* Events go to a queue in memory; a thread of its own writes them, so a slow USB stick never holds up the
+ * thread that empties the listener's ring. A full queue drops events and counts them. */
+u32 session_pending_kb(void);           /* queued, not yet written */
+u32 session_take_dropped(void);         /* events dropped since the last call because the queue was full */
+void session_add_lost(u32 n);           /* the listener reports a loss (in the ring or the queue) */
+u32 session_lost(void);                 /* the whole loss of this session */
 int session_write_failed(void);
 void session_set_note(const char *note);
 extern volatile long g_frames_stored, g_mark_n, g_sync_n;
@@ -91,6 +96,12 @@ void p_unlink(const char *path);
 u32 p_ms(void);                         /* monotonic milliseconds */
 void p_hostname(char *out, u32 cap);
 void p_os(sbuf *b);                     /* "Windows 5.0 build 2195", "Linux 6.12.1 x86_64" */
+int p_thread(void (*fn)(void), void **thread);         /* 0: not started */
+void p_join(void *thread);
+void *p_event(void);                    /* auto-reset; NULL on failure */
+void p_event_set(void *ev);
+void p_event_wait(void *ev, u32 ms);
+u32 p_ram_mb(void);
 void p_lock(void);
 void p_unlock(void);
 int p_documents(char *out, u32 cap);    /* user's documents (Windows) or home (Linux) folder */

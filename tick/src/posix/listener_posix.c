@@ -253,18 +253,14 @@ static void drain(void)
         if (n >= sizeof(ring_rec) && session_active() && r->dlen <= n - sizeof(ring_rec))
             record_to_event(r, recbuf + sizeof(ring_rec));
     }
-    if (ring->drops != last_drops) {
-        char m[100];
-        snprintf(m, sizeof m, "%u listener records lost (Tick could not keep up)", ring->drops - last_drops);
-        last_drops = ring->drops;
-        if (session_active()) ev_status("error", m);
-    }
+    recev_lost(ring->drops, &last_drops, 0);
 }
 
 static void cleanup(void)
 {
     if (ring) {
         ring->active = 0;
+        recev_lost(ring->drops, &last_drops, 1);
         munmap(ring, sizeof(ring_hdr) + RING_DATA);
         ring = 0;
     }

@@ -7,6 +7,9 @@
  *   fakedevices usb        device handle \\.\NUL: WriteFile, ReadFile, DeviceIoControl;
  *                          hid.dll HidD_SetFeature/GetFeature and winusb.dll WinUsb_* through
  *                          GetProcAddress (they fail without a real device; Tick records the calls)
+ *   fakedevices load PORT|COMn KIND SECONDS   for "nothing lost": KIND burst = 1 MB as fast as it goes, once a
+ *                          second; steady = 1 MB/s in 1460-byte pieces (a COM port: 256-byte writes). A port
+ *                          number sends to 127.0.0.1 (a server that only reads: tests/sink.py)
  * Writes one result line to fakedevices.log next to the exe.  Test tool only. */
 #include <winsock2.h>
 #include <windows.h>
@@ -22,6 +25,48 @@ static void logline(const char *s)
     strcpy(strrchr(p, '\\') + 1, "fakedevices.log");
     if ((f = fopen(p, "a"))) { fprintf(f, "%s\n", s); fclose(f); }
     printf("%s\n", s);
+}
+
+static int load(const char *where, int burst, int seconds)
+{
+    static char buf[65536];
+    char line[200];
+    WSADATA w;
+    SOCKET s = INVALID_SOCKET;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    LARGE_INTEGER f, t0, t1;
+    double worst = 0, busy = 0;
+    int com = where[0] == 'C', piece = com ? 256 : burst ? 16384 : 1460, i, sec, n = 0;
+    DWORD start, k;
+    if (com) h = CreateFileA(where, GENERIC_READ | GENERIC_WRITE, 0, 0, OPEN_EXISTING, 0, 0);
+    else {
+        struct sockaddr_in a;
+        WSAStartup(MAKEWORD(2, 2), &w);
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET; a.sin_port = htons((u_short)atoi(where)); a.sin_addr.s_addr = inet_addr("127.0.0.1");
+        s = socket(AF_INET, SOCK_STREAM, 0);
+        if (connect(s, (struct sockaddr *)&a, sizeof a)) { logline("load: connect failed"); return 1; }
+    }
+    if (com && h == INVALID_HANDLE_VALUE) { logline("load: open failed"); return 1; }
+    QueryPerformanceFrequency(&f);
+    start = GetTickCount();
+    for (sec = 0; sec < seconds; sec++)
+        for (i = 0; i < (1 << 20) / piece; i++) {
+            memset(buf, 'A' + n % 26, (size_t)piece);
+            sprintf(buf, "%09d", n++);
+            buf[9] = ' ';
+            QueryPerformanceCounter(&t0);
+            if (com) { if (!WriteFile(h, buf, (DWORD)piece, &k, 0)) break; }
+            else if (send(s, buf, piece, 0) != piece) break;
+            QueryPerformanceCounter(&t1);
+            { double ms = (double)(t1.QuadPart - t0.QuadPart) * 1000 / (double)f.QuadPart; busy += ms; if (ms > worst) worst = ms; }
+            while (GetTickCount() - start < (DWORD)(sec * 1000 + (burst ? 0 : i * 1000.0 * piece / (1 << 20)))) Sleep(1);
+        }
+    while (GetTickCount() - start < (DWORD)seconds * 1000) Sleep(10);
+    sprintf(line, "load %s: %d pieces of %d bytes, in the calls %.0f ms, longest %.1f ms", where, n, piece, busy, worst);
+    logline(line);
+    if (com) CloseHandle(h); else closesocket(s);
+    return 0;
 }
 
 static int net(int port)
@@ -142,6 +187,7 @@ static int usb(void)
 
 int main(int argc, char **argv)
 {
+    if (argc > 4 && !strcmp(argv[1], "load")) return load(argv[2], argv[3][0] == 'b', atoi(argv[4]));
     if (argc > 2 && !strcmp(argv[1], "net")) return net(atoi(argv[2]));
     if (argc > 1 && !strcmp(argv[1], "usb")) return usb();
     if (argc > 3 && !strcmp(argv[1], "hold")) return hold(atoi(argv[2]), atoi(argv[3]), argc > 4 ? argv[4] : 0);

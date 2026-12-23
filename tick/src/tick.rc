@@ -5,8 +5,8 @@ IDI_TICK ICON "tick.ico"
 
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,7,0,0
-PRODUCTVERSION 0,7,0,0
+FILEVERSION 0,9,7,0
+PRODUCTVERSION 0,9,7,0
 FILEOS 0x4
 FILETYPE 0x1
 BEGIN
@@ -16,12 +16,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "LibreTap"
       VALUE "FileDescription", "Tick - screen, serial, USB and network recorder for LibreTap"
-      VALUE "FileVersion", "0.7.0"
+      VALUE "FileVersion", "0.9.7"
       VALUE "InternalName", "Tick"
       VALUE "LegalCopyright", "Part of LibreTap"
       VALUE "OriginalFilename", "Tick.exe"
       VALUE "ProductName", "LibreTap"
-      VALUE "ProductVersion", "0.7.0"
+      VALUE "ProductVersion", "0.9.7"
     END
   END
   BLOCK "VarFileInfo"

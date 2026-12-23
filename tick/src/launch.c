@@ -38,6 +38,7 @@ u32 listener_live(char *out, u32 cap) { if (cap) out[0] = 0; return 0; }
 #include "resource.h"
 #include "recev.h"
 #include "live.h"
+#include "conn.h"
 
 static CRITICAL_SECTION lcs;
 static int lcs_ready;
@@ -251,6 +252,16 @@ static int port_of_record(const ring_rec *r, const u8 *p)
     }
 }
 
+int listener_conns(conn *out, int max, u32 *total, char *peer, u32 cap, int *peers)
+{
+    int n;
+    lock();
+    n = conn_rows(out, max, GetTickCount());
+    *total = conn_total(peer, cap, peers);
+    unlock();
+    return n;
+}
+
 int listener_ports(tick_port *out, int max)
 {
     int i, n = 0;
@@ -340,7 +351,10 @@ static void record_to_event(const ring_rec *r, const u8 *p)
     char id[24], hx[12];
     int slot;
     u64 t = (r->flags & RECF_QPC) ? clock_qpc_to_us(r->t) : clock_ft_to_us(r->t);
-    if (recev_net(r, p, t, 0, prog_utf8, &rc) || recev_usb(r, p, t, 0, prog_utf8, &rc)) return;
+    if (recev_net(r, p, t, 0, prog_utf8, &rc) || recev_usb(r, p, t, 0, prog_utf8, &rc)) {
+        conn_record(r, p, 0, GetTickCount());
+        return;
+    }
     sb_init(&b, 256 + r->dlen * 2);
     if (r->type == REC_TEXT || r->type == REC_ERROR) {
         ev_begin(&b, t, r->type == REC_TEXT ? "status" : "error");
@@ -377,6 +391,7 @@ static void record_to_event(const ring_rec *r, const u8 *p)
         break;
     case REC_READ:
     case REC_WRITE:
+        conn_record(r, p, port, GetTickCount());
         ev_begin(&b, t, "data");
         put_src(&b, id, port, hx);
         sb_str(&b, r->type == REC_READ ? "\",\"dir\":\"in\",\"hex\":\"" : "\",\"dir\":\"out\",\"hex\":\"");
@@ -518,29 +533,30 @@ static void record_to_event(const ring_rec *r, const u8 *p)
     sb_free(&b);
 }
 
-static void drain(void)
+/* empties the ring; with 'most' bytes at one go, so that the window's look at the counters is not kept waiting:
+ * 1 if there may be more */
+static int drain(u32 most)
 {
-    u32 n;
-    if (!ring) return;
-    while ((n = ring_get(ring, recbuf, RING_MAXREC + 256)) != 0) {
+    u32 n, sum = 0;
+    if (!ring) return 0;
+    while (sum < most && (n = ring_get(ring, recbuf, RING_MAXREC + 256)) != 0) {
         const ring_rec *r = (const ring_rec *)recbuf;
+        sum += n;
         if (n >= sizeof(ring_rec) && session_active() && r->dlen <= n - sizeof(ring_rec))
             record_to_event(r, recbuf + sizeof(ring_rec));
     }
-    if (ring->drops != last_drops) {
-        sbuf b;
-        sb_init(&b, 100);
-        sb_u32(&b, ring->drops - last_drops);
-        sb_str(&b, " listener records lost (Tick could not keep up)");
-        last_drops = ring->drops;
-        if (session_active()) ev_status("error", b.p);
-        sb_free(&b);
-    }
+    recev_lost(ring->drops, &last_drops, 0);
+    return sum >= most;
 }
 
 static void cleanup(void)
 {
-    if (ring) { ring->active = 0; UnmapViewOfFile(ring); ring = 0; }
+    if (ring) {
+        ring->active = 0;
+        recev_lost(ring->drops, &last_drops, 1);
+        UnmapViewOfFile(ring);
+        ring = 0;
+    }
     if (hmap) { CloseHandle(hmap); hmap = 0; }
     if (hstubmap) { CloseHandle(hstubmap); hstubmap = 0; }
     if (hproc) { CloseHandle(hproc); hproc = 0; }
@@ -549,13 +565,14 @@ static void cleanup(void)
 static DWORD WINAPI reader(LPVOID arg)
 {
     DWORD unfinished_since = 0;
+    int more = 0;
     (void)arg;
     for (;;) {
-        DWORD w = WaitForSingleObject(hproc, 25);
+        DWORD w = WaitForSingleObject(hproc, more ? 0 : 25);
         u32 tail;
         lock();
         tail = ring ? ring->tail : 0;
-        drain();
+        more = drain(w == WAIT_OBJECT_0 || stop_reader ? 0xffffffffu : 1u << 20);
         {
             char line[100];
             int k;
@@ -603,7 +620,8 @@ static DWORD WINAPI reader(LPVOID arg)
 void listener_session_changed(void)
 {
     lock();
-    drain();
+    drain(0xffffffffu);
+    if (ring) recev_lost(ring->drops, &last_drops, 1);
     if (ring) ring->active = session_active() ? 1 : 0;
     set_status();
     unlock();
@@ -785,16 +803,31 @@ static int make_ring(DWORD pid, int mode)
 {
     sbuf b;
     int existed;
-    u32 old;
+    u32 old, size = RING_DATA;
     sb_init(&b, 32);
     sb_str(&b, "TickRing_");
     sb_u32(&b, pid);
-    hmap = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ring_hdr) + RING_DATA, b.p);
-    existed = hmap && GetLastError() == ERROR_ALREADY_EXISTS;
+    for (;;) {
+        hmap = CreateFileMappingA(INVALID_HANDLE_VALUE, 0, PAGE_READWRITE, 0, sizeof(ring_hdr) + size, b.p);
+        existed = hmap && GetLastError() == ERROR_ALREADY_EXISTS;
+        ring = hmap ? MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, 0) : 0;
+        if (ring || size == RING_SMALL) break;
+        if (hmap) CloseHandle(hmap);
+        size = RING_SMALL;                  /* a PC short of memory */
+    }
     sb_free(&b);
-    if (!hmap) return 0;
-    ring = MapViewOfFile(hmap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-    if (!ring) return 0;
+    if (!ring) {
+        if (hmap) { CloseHandle(hmap); hmap = 0; }
+        return 0;
+    }
+    if (existed) {      /* made by an earlier Tick, perhaps smaller: what it holds, not what was asked for */
+        MEMORY_BASIC_INFORMATION mi;
+        if (VirtualQuery(ring, &mi, sizeof mi) != sizeof mi || mi.RegionSize < sizeof(ring_hdr) + RING_SMALL) size = 0;
+        else if (ring->magic == RING_MAGIC && ring->size >= RING_SMALL && !(ring->size & (ring->size - 1)) &&
+                 ring->size <= mi.RegionSize - sizeof(ring_hdr)) size = ring->size;    /* the hook may see only this much */
+        else size = RING_SMALL;
+        if (!size) { UnmapViewOfFile(ring); ring = 0; CloseHandle(hmap); hmap = 0; return 0; }
+    }
     /* Tick listened to this program before: that Tick's hook is still loaded and writes into this ring in its
      * own layout (the hook of this Tick then stays out of the way). Keep that layout, or nothing is readable. */
     old = existed && ring->magic == RING_MAGIC ? ring->version : 0;
@@ -806,7 +839,7 @@ static int make_ring(DWORD pid, int mode)
         copy_str(ring_note, "The listener from an older Tick (0.5-0.7) is still loaded in this program: reading its records.",
                  sizeof ring_note);
     else ring_note[0] = 0;
-    ring_init_version(ring, RING_DATA, old == 1 ? 1 : RING_VERSION);
+    ring_init_version(ring, size, old == 1 ? 1 : RING_VERSION);
     ring->tick_pid = GetCurrentProcessId();
     ring->target_pid = pid;
     target_pid = pid;
@@ -819,6 +852,7 @@ static int make_ring(DWORD pid, int mode)
         ring->dev_seq = GetTickCount() | 1;     /* new each time: a hook left from an earlier listen sees it too */
     }
     recev_reset();
+    conn_reset();
     memset(&rc, 0, sizeof rc);
     {
         sbuf u;

@@ -6,6 +6,8 @@ kernel32.dll CloseHandle
 kernel32.dll CopyFileA
 kernel32.dll CreateDirectoryA
 kernel32.dll CreateEventA
+kernel32.dll GlobalMemoryStatus
+kernel32.dll OpenEventA
 kernel32.dll CreateFileA
 kernel32.dll CreateFileMappingA
 kernel32.dll CreateProcessA

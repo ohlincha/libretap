@@ -8,6 +8,27 @@ static int ndevs;
 
 void recev_reset(void) { ndevs = 0; }
 
+void recev_lost(u32 drops, u32 *last_drops, int now)
+{
+    static u32 untold, told_at;
+    u32 n = drops - *last_drops + session_take_dropped();
+    sbuf b;
+    *last_drops = drops;
+    if (!session_active()) { untold = 0; return; }
+    if (n) { session_add_lost(n); untold += n; }
+    if (!untold || (!now && p_ms() - told_at < 1000)) return;
+    sb_init(&b, 160);
+    ev_begin(&b, clock_now_us(), "error");
+    sb_str(&b, ",\"text\":\"");
+    sb_u32(&b, untold);
+    sb_str(&b, " listener records lost (Tick could not keep up)\",\"lost\":");
+    sb_u32(&b, untold);
+    ev_end(&b);
+    sb_free(&b);
+    untold = 0;
+    told_at = p_ms();
+}
+
 static void put_hex_u(sbuf *b, u32 v, int w) { sb_str(b, "0x"); sb_hex32(b, v, w); }
 
 /* "192.168.0.20:5000" or "[fe80::1]:5000" from sockaddr_in / sockaddr_in6 bytes */

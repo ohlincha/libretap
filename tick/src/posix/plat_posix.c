@@ -102,3 +102,52 @@ int p_temp(char *out, u32 cap)
     copy_str(out, t && *t ? t : "/tmp", cap);
     return 1;
 }
+
+static void *thread_main(void *fn)
+{
+    ((void (*)(void))fn)();
+    return 0;
+}
+
+int p_thread(void (*fn)(void), void **thread)
+{
+    pthread_t t;
+    if (pthread_create(&t, 0, thread_main, (void *)fn)) return 0;
+    *thread = (void *)t;
+    return 1;
+}
+
+void p_join(void *thread) { pthread_join((pthread_t)thread, 0); }
+
+typedef struct { pthread_mutex_t m; pthread_cond_t c; int on; } event;
+
+void *p_event(void)
+{
+    event *e = calloc(1, sizeof *e);
+    if (e) { pthread_mutex_init(&e->m, 0); pthread_cond_init(&e->c, 0); }
+    return e;
+}
+
+void p_event_set(void *ev)
+{
+    event *e = ev;
+    pthread_mutex_lock(&e->m);
+    e->on = 1;
+    pthread_cond_signal(&e->c);
+    pthread_mutex_unlock(&e->m);
+}
+
+void p_event_wait(void *ev, u32 ms)
+{
+    event *e = ev;
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    t.tv_sec += ms / 1000;
+    if ((t.tv_nsec += (long)(ms % 1000) * 1000000) >= 1000000000) { t.tv_nsec -= 1000000000; t.tv_sec++; }
+    pthread_mutex_lock(&e->m);
+    while (!e->on && pthread_cond_timedwait(&e->c, &e->m, &t) == 0) ;
+    e->on = 0;
+    pthread_mutex_unlock(&e->m);
+}
+
+u32 p_ram_mb(void) { return (u32)((u64)sysconf(_SC_PHYS_PAGES) * (u64)sysconf(_SC_PAGESIZE) >> 20); }

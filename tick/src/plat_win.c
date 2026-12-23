@@ -27,7 +27,13 @@ int pf_write(void *f, const void *p, u32 n)
     return WriteFile((HANDLE)f, p, n, &w, 0) && w == n;
 }
 
-void pf_flush(void *f) { FlushFileBuffers((HANDLE)f); }
+void pf_flush(void *f)
+{
+#ifdef TICK_TEST_SLOW_FLUSH                 /* test build: a slow USB stick (ms per flush) */
+    Sleep(TICK_TEST_SLOW_FLUSH);
+#endif
+    FlushFileBuffers((HANDLE)f);
+}
 void pf_close(void *f) { CloseHandle((HANDLE)f); }
 
 int p_mkdir(const char *path)
@@ -141,4 +147,36 @@ void process_name(DWORD pid, char *out)
         }
     } while (next(s, &pe));
     CloseHandle(s);
+}
+
+static DWORD WINAPI thread_main(LPVOID fn)
+{
+    ((void (*)(void))(UINT_PTR)fn)();
+    return 0;
+}
+
+int p_thread(void (*fn)(void), void **thread)
+{
+    DWORD id;
+    *thread = CreateThread(0, 0, thread_main, (LPVOID)(UINT_PTR)fn, 0, &id);
+    return *thread != 0;
+}
+
+void p_join(void *thread)
+{
+    WaitForSingleObject((HANDLE)thread, INFINITE);
+    CloseHandle((HANDLE)thread);
+}
+
+void *p_event(void) { return CreateEventA(0, FALSE, FALSE, 0); }
+void p_event_set(void *ev) { SetEvent((HANDLE)ev); }
+void p_event_wait(void *ev, u32 ms) { WaitForSingleObject((HANDLE)ev, ms); }
+
+u32 p_ram_mb(void)
+{
+    MEMORYSTATUS m;
+    memset(&m, 0, sizeof m);
+    m.dwLength = sizeof m;
+    GlobalMemoryStatus(&m);
+    return (u32)(m.dwTotalPhys >> 20);
 }
