@@ -63,7 +63,7 @@ Source kinds:
 
 | kind | recorder | data |
 |---|---|---|
-| `serial-tap` | LibreTap | two listen-only lines; `dir` is `a` (PC's TX) or `b` (instrument's TX); `names` gives labels |
+| `serial-tap` | LibreTap | two listen-only lines; `dir` is `a` (PC's TX) or `b` (instrument's TX); `names` gives labels. Leads found reversed: `pc` (`a` or `b`, written by `relabel`) is the PC's line; without it, a line named exactly "PC" or "Computer" counts |
 | `usb-pico` | LibreTap | Pico USB sniffer (usb-sniffer-lite or USB Sniffer Stream): `usb` events (control transfers, resets) and `data` per endpoint (below) |
 | `ethernet` | LibreTap | pcapng in `raw/`; `data` per TCP chunk / UDP datagram, `packet` summaries (below) |
 | `usbpcap` | LibreTap (import) | a Windows USBPcap capture read in: the same `usb` / `data` events as `usb-pico` |

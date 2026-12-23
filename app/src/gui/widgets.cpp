@@ -88,7 +88,7 @@ QVariant RowModel::headerData(int s, Qt::Orientation o, int role) const {
     return QString::fromLatin1(h[col(s)]);
 }
 
-Row rowFromEvent(const QJsonObject& e, const QJsonObject& names) {
+Row rowFromEvent(const QJsonObject& e, const QJsonObject& tapNames) {
     Row r;
     r.t = e.value(QStringLiteral("t")).toDouble();
     r.kind = e.value(QStringLiteral("kind")).toString();
@@ -96,10 +96,14 @@ Row rowFromEvent(const QJsonObject& e, const QJsonObject& names) {
         const QByteArray b = QByteArray::fromHex(e.value(QStringLiteral("hex")).toString().toLatin1());
         r.text = textView(b);
         r.hex = hexView(b);
+        // the operator's names belong to the serial tap; other sources know the direction
+        const QJsonObject names = e.value(QStringLiteral("src")).toString() == QLatin1String("tap") ? tapNames : QJsonObject();
         const QString a = names.value(QStringLiteral("a")).toString(QStringLiteral("PC"));
         const QString bn = names.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
-        r.dir = e.value(QStringLiteral("dir")).toString() == QLatin1String("a") ? 0 : 1;
-        r.who = r.dir == 0 ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
+        const QString dir = e.value(QStringLiteral("dir")).toString();
+        const bool lineA = dir == QLatin1String("a") || dir == QLatin1String("out");
+        r.dir = lineA != (pcByNames(a, bn) == 1) ? 0 : 1;
+        r.who = lineA ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
     } else if (r.kind == QLatin1String("mark")) {
         r.who = QStringLiteral("Mark %1").arg(e.value(QStringLiteral("n")).toInt());
         r.text = e.value(QStringLiteral("note")).toString();

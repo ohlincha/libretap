@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <QRegularExpression>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -138,6 +139,35 @@ QJsonObject Session::source(const QString& id) const {
     for (const QJsonValue& v : sources())
         if (v.toObject().value(QStringLiteral("id")).toString() == id) return v.toObject();
     return {};
+}
+
+int pcByNames(const QString& a, const QString& b) {
+    auto pc = [](const QString& name) {   // the whole label ("To PC" says where the bytes go, not whose line it is)
+        const QString n = name.trimmed().toLower();
+        return n == QLatin1String("pc") || n == QLatin1String("computer");
+    };
+    return pc(a) == pc(b) ? -1 : pc(a) ? 0 : 1;
+}
+
+bool pcIsSaid(const QJsonObject& source) {
+    const QString pc = source.value(QStringLiteral("pc")).toString();
+    return pc == QLatin1String("a") || pc == QLatin1String("b");
+}
+
+bool pcIsLineB(const QJsonObject& source) {
+    const QString kind = source.value(QStringLiteral("kind")).toString();
+    if (!kind.isEmpty() && kind != QLatin1String("serial-tap")) return false;
+    if (pcIsSaid(source)) return source.value(QStringLiteral("pc")).toString() == QLatin1String("b");
+    const QJsonObject names = source.value(QStringLiteral("names")).toObject();
+    return pcByNames(names.value(QStringLiteral("a")).toString(), names.value(QStringLiteral("b")).toString()) == 1;
+}
+
+int Session::role(const Event& e) const {
+    const QString dir = e.str("dir");
+    if (dir == QLatin1String("out")) return 0;
+    if (dir == QLatin1String("in")) return 1;
+    if (dir != QLatin1String("a") && dir != QLatin1String("b")) return -1;
+    return (dir == QLatin1String("b")) != (pcIsLineB(source(e.src)) != (turned.count(e.src) > 0)) ? 1 : 0;
 }
 
 bool Session::hasSourceKind(const QString& kind) const {

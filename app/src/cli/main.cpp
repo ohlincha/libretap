@@ -160,12 +160,13 @@ QString resolve(const QString& x) {
     return {};
 }
 
-QString describeEventLine(const QJsonObject& e, double t0) {
+QString describeEventLine(const QJsonObject& e, double t0, bool pcB) {
     const QString kind = e.value(QStringLiteral("kind")).toString();
     const double rel = e.value(QStringLiteral("t")).toDouble() - t0;
     if (kind == QLatin1String("data")) {
         const QByteArray b = QByteArray::fromHex(e.value(QStringLiteral("hex")).toString().toLatin1());
-        return QStringLiteral("%1  %2  %3").arg(rel, 9, 'f', 3).arg(e.value(QStringLiteral("dir")).toString() == QLatin1String("a") ? QStringLiteral("PC>INSTR") : QStringLiteral("INSTR>PC"), textView(b));
+        const QString dir = e.value(QStringLiteral("dir")).toString();
+        return QStringLiteral("%1  %2  %3").arg(rel, 9, 'f', 3).arg((dir == QLatin1String("a") || dir == QLatin1String("out")) != pcB ? QStringLiteral("PC>INSTR") : QStringLiteral("INSTR>PC"), textView(b));
     }
     if (kind == QLatin1String("mark"))
         return QStringLiteral("--- mark %1 at %2 s  %3").arg(e.value(QStringLiteral("n")).toInt()).arg(rel, 0, 'f', 3).arg(e.value(QStringLiteral("note")).toString());
@@ -286,6 +287,7 @@ int cmdRecord(const QStringList& args) {
     QString err;
     if (!server.listen(&err)) return fail(err);
     double t0 = 0;
+    const bool pcB = pcByNames(tc.nameA, tc.nameB) == 1;
     const bool hex = p.isSet(QStringLiteral("hex"));
     bool headerDone = false;
     std::vector<QJsonObject> early;   // events written while starting: printed after the "started" line
@@ -298,7 +300,7 @@ int cmdRecord(const QStringList& args) {
             out(QString::fromUtf8(QJsonDocument(e).toJson(QJsonDocument::Compact)));
             return;
         }
-        const QString line = describeEventLine(e, t0);
+        const QString line = describeEventLine(e, t0, pcB && e.value(QStringLiteral("src")).toString() == QLatin1String("tap"));
         if (!line.isEmpty()) out(line);
         if (hex && e.value(QStringLiteral("kind")).toString() == QLatin1String("data"))
             out(QStringLiteral("            ") + hexView(QByteArray::fromHex(e.value(QStringLiteral("hex")).toString().toLatin1())));
@@ -1264,7 +1266,8 @@ void printMatch(const MatchResult& m) {
                 .arg(m.residual * 1000, 0, 'f', 2).arg(int(m.confidence * 100)).arg(m.readLag * 1000, 0, 'f', 1));
 }
 
-// rename the serial tap's sides afterwards (labels only: raw bytes and a/b directions stay)
+// rename the serial tap's sides afterwards (raw bytes and a/b directions stay): the names, and "pc", the line that is
+// the PC's, which the analysis goes by (names of one's own need not say it)
 int cmdRelabel(const QStringList& args) {
     QString target, names;
     bool swap = false;
@@ -1296,6 +1299,12 @@ int cmdRelabel(const QStringList& args) {
             const QString a = nm.value(QStringLiteral("a")).toString(QStringLiteral("PC")), b = nm.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
             nm.insert(QStringLiteral("a"), swap ? b : n[0].trimmed());
             nm.insert(QStringLiteral("b"), swap ? a : n[1].trimmed());
+            if (src.value(QStringLiteral("kind")).toString() == QLatin1String("serial-tap")) {
+                // names that do not say it must not settle it: only what was known already is kept
+                const int says = swap ? -1 : pcByNames(n[0], n[1]);
+                const bool pcB = swap ? !pcIsLineB(src) : says >= 0 ? says == 1 : pcIsLineB(src);
+                if (swap || says >= 0 || pcB) src.insert(QStringLiteral("pc"), pcB ? QStringLiteral("b") : QStringLiteral("a"));
+            }
             src.insert(QStringLiteral("names"), nm);
             srcs[i] = src;
             any = true;
@@ -1412,6 +1421,7 @@ int cmdMatch(const QStringList& args) {
     }
     Session a, b;
     if (!loadSession(names[0], &a, &err) || !loadSession(names[1], &b, &err)) return fail(err);
+    resolveSides({&a, &b});
     const MatchResult m = matchSessions(a, b);
     printMatch(m);
     return m.ok ? 0 : 1;

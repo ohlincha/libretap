@@ -30,16 +30,21 @@ struct Msg {
     QString text;                  // in words (textView, or the USB request's name)
     bool control = false;          // a USB control transfer
     QString kind;                  // the source's kind: serial-tap, api-serial, ethernet, usb-pico, …
+    double end = 0;                // project time of its last byte (t when the recorder did not say)
 };
 
 bool looksText(const QByteArray& b);
 QString familyKey(const QByteArray& b);   // "MEAS?", "SET INT", "IO L", "0x80 (16 bytes)"
 // A message in a command grammar ("SYST:STAT?", "REG:SCAN:DATA?", "*IDN?"): only the controlling side sends these.
 bool commandShaped(const QByteArray& b);
-// Roles follow the recording's sides (a = PC). Sources that record the direction themselves (Tick, network, USB)
-// are never turned round. A serial tap's lines are swapped only on evidence: the content (one side sends
-// command-shaped messages, the other does not) or a Tick source that carried the same bytes. Timing alone is
-// reported, not acted on. Sentences go to *notes.
+// Which line of each serial tap is the PC's, into Session::turned; Project does this whenever its sessions change, so
+// every user of Session::role (messages, exchanges, protocol decoding, clock matching, colours) sees one direction.
+// Sources that record the direction themselves (Tick, network, USB) are never turned round, nor is a tap whose source
+// says it ("pc"). Otherwise a tap is turned only on evidence: the content (one side sends command-shaped messages,
+// the other does not) or a Tick source that carried the same bytes. Timing is reported, not acted on.
+// Returns what to tell the operator, in sentences.
+QStringList resolveSides(const std::vector<Session*>& sessions);
+// Roles as Session::role gives them; the project's sentences about the sides go to *notes.
 std::vector<Msg> messages(const Project& p, const Timeline& tl, QStringList* notes = nullptr);
 
 struct ExchangeGroup {

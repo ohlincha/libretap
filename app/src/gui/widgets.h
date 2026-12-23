@@ -46,7 +46,7 @@ private:
     int col(int c) const { return meaning_ || c < 3 ? c : c + 1; }   // 0 time, 1 who, 2 text, 3 meaning, 4 hex
 };
 
-Row rowFromEvent(const QJsonObject& e, const QJsonObject& sources);   // a live event
+Row rowFromEvent(const QJsonObject& e, const QJsonObject& tapNames);   // a live event; the names are the serial tap's
 
 class PictureView : public QWidget {
     Q_OBJECT

@@ -7,6 +7,7 @@
 #include <QMutex>
 #include <QString>
 
+#include <set>
 #include <vector>
 
 namespace lt {
@@ -44,10 +45,21 @@ struct Event {
     QString str(const char* key) const { return o.value(QLatin1String(key)).toString(); }
 };
 
+// Which line of a serial tap is the PC's: a as wired, unless the source says otherwise: its "pc" field ("a" or "b",
+// written by relabel) or, without one, names that say it (a "Instrument", b "PC"). Only a serial tap's lines can be
+// reversed; the other sources know the direction, and for them this is false.
+bool pcIsLineB(const QJsonObject& source);
+// Whether the source says it outright ("pc", either value): then no analysis turns it.
+bool pcIsSaid(const QJsonObject& source);
+// What two names say: 0 = a is the PC, 1 = b is the PC, -1 = nothing. Only whole role names count, one on each line:
+// "PC" or "Computer" against "Instrument" (any case), not "To PC" or "From instrument".
+int pcByNames(const QString& a, const QString& b);
+
 struct Session {
     QString folder;
     QJsonObject meta;              // session.json
     std::vector<Event> events;     // sorted by t (stable: equal times keep file order)
+    std::set<QString> turned;      // sources whose lines the analysis found reversed (resolveSides)
     int badLines = 0;              // lines that were not JSON (not counting a cut-off last line)
     bool cutOff = false;           // the last line was incomplete (recorder stopped mid-write) and was ignored
 
@@ -60,6 +72,8 @@ struct Session {
     QJsonObject source(const QString& id) const;
     bool hasSourceKind(const QString& kind) const;
     QString sourceKind(const QString& id) const { return source(id).value(QStringLiteral("kind")).toString(); }
+    // Direction of a data event, the same for every analysis: 0 = PC → instrument, 1 = instrument → PC, -1 = not known
+    int role(const Event& e) const;
     double start() const;          // first event (or session.json's "t_started")
     double end() const;            // last event
     int count(const QString& kind) const;
