@@ -1,6 +1,6 @@
 #pragma once
 // The serial tap: a passive two-lead DB-9 tap on the cable between the old PC and the instrument
-// (../../knowledge/lab/protocol-capture.md in the lab repo). Each lead goes to its own USB-RS232 adapter on this
+// (serial tap: docs/hardware). Each lead goes to its own USB-RS232 adapter on this
 // computer: line a = the lead carrying the PC's TX (DB-9 pin 3), line b = the instrument's TX (pin 2).
 // The adapters only ever listen: ports are opened read-only and nothing is written or set on the modem lines.
 // (The OS may raise DTR when a port opens; the tap's monitor plugs wire only RX and ground, so nothing reaches
