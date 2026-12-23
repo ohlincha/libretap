@@ -202,6 +202,37 @@ private slots:
         const QString o = QString::fromUtf8(p.readAllStandardOutput());
         QVERIFY2(o.contains(QStringLiteral("unknown (handle 0x64)")) && o.contains(QStringLiteral("unknown (handle 0x68)")), qPrintable(o));
     }
+
+    // relabel --swap turns the roles round as well as the names, with any names; a second swap turns them back.
+    // The traffic itself says nothing about the sides (as much each way).
+    void relabelTurnsTheRoles() {
+        for (const QString& names : {QStringLiteral("PC|Instrument"), QStringLiteral("Left|Right")}) {
+            QTemporaryDir ws;
+            const QString rec = ws.filePath(QStringLiteral("rec"));
+            QVERIFY(QDir().mkpath(rec));
+            QFile s(rec + QStringLiteral("/session.json")), ev(rec + QStringLiteral("/events.jsonl"));
+            QVERIFY(s.open(QIODevice::WriteOnly) && ev.open(QIODevice::WriteOnly));
+            s.write(QStringLiteral("{\"format\":\"libretap-session\",\"version\":1,\"sources\":[{\"id\":\"tap\",\"kind\":\"serial-tap\","
+                                   "\"names\":{\"a\":\"%1\",\"b\":\"%2\"}}]}").arg(names.section(QLatin1Char('|'), 0, 0), names.section(QLatin1Char('|'), 1)).toUtf8());
+            for (int i = 0; i < 5; ++i) {
+                ev.write(QStringLiteral("{\"t\":%1,\"kind\":\"data\",\"src\":\"tap\",\"dir\":\"a\",\"hex\":\"0102030405\"}\n").arg(1000 + i).toUtf8());
+                ev.write(QStringLiteral("{\"t\":%1.1,\"kind\":\"data\",\"src\":\"tap\",\"dir\":\"b\",\"hex\":\"818283848586\"}\n").arg(1000 + i).toUtf8());
+            }
+            s.close(), ev.close();
+            for (int pass = 0; pass < 3; ++pass) {
+                if (pass) {
+                    int code = -1;
+                    run(ws.path(), {QStringLiteral("relabel"), rec, QStringLiteral("--swap")}, &code);
+                    QCOMPARE(code, 0);
+                }
+                const QJsonObject l = run(ws.path(), {QStringLiteral("stats"), rec}).value(QStringLiteral("links")).toArray().at(0).toObject();
+                QCOMPARE(l.value(QStringLiteral("bytes_to_instrument")).toInt(), pass == 1 ? 30 : 25);
+                QCOMPARE(l.value(QStringLiteral("bytes_from_instrument")).toInt(), pass == 1 ? 25 : 30);
+                const QJsonObject g = run(ws.path(), {QStringLiteral("grep"), rec, QStringLiteral("hex:0102")}).value(QStringLiteral("matches")).toArray().at(0).toObject();
+                QCOMPARE(g.value(QStringLiteral("to_instrument")).toBool(), pass != 1);
+            }
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(TestCli)

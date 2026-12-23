@@ -158,8 +158,7 @@ Decoded Protocol::decode(const Project& p, const TItem& it, const Timeline& tl) 
     if (usb && setup.size() != 8) return d;
     const QByteArray data = e.bytes();
     d.total = int(data.size()) + (usb ? 8 : 0);
-    const QString dir = e.str("dir");
-    const bool toInst = usb || dir == QLatin1String("a") || dir == QLatin1String("out");
+    const bool toInst = usb || s.role(e) == 0;
     for (size_t k = 0; k < messages.size(); ++k) {
         const ProtoMessage& m = messages[k];
         if (m.dir == QLatin1String("to-instrument") && !toInst) continue;

@@ -18,11 +18,7 @@ struct Piece {
 // Direction role of a data event: 0 = PC → instrument, 1 = instrument → PC, -1 = not link traffic.
 int role(const Session& s, const Event& e) {
     if (e.kind != QLatin1String("data")) return -1;
-    const QString dir = e.str("dir");
-    if (dir == QLatin1String("a") || dir == QLatin1String("out")) return 0;
-    if (dir == QLatin1String("b") || dir == QLatin1String("in")) return 1;
-    (void)s;
-    return -1;
+    return s.role(e);
 }
 
 double byteTime(const Session& s, const Event& e) {

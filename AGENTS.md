@@ -106,9 +106,10 @@ Integrity checks you will see:
 - **Sides**: Tick sources and network/USB captures record the direction themselves and are never turned round. A
   serial tap's lines (a = PC) are swapped in the analysis only on evidence: the content (one side sends
   command-shaped messages like `REG:SCAN:DATA?`, the other never does) or a Tick source in the same recording
-  that carried the same bytes. Timing alone is not evidence (in a polling loop the PC may ask again 5 ms after an
+  that carried the same bytes, or, when neither says anything, clear polling (one side speaks first after nearly every
+  pause of 0.3 s, briefly, and the other answers at once with at least three times as many bytes). Timing alone is not evidence (in a polling loop the PC may ask again 5 ms after an
   answer while the instrument takes 150 ms); it is only mentioned. `stats`, `exchanges`, `diff` and `export` all
-  use the same orientation; `relabel --swap` changes the names in the recording itself.
+  use the same orientation; `relabel --swap` changes the names and roles in the recording itself.
 - `keyframes` leaves out telemetry (message kinds whose value changes on nearly every poll). A USB capture that is almost all errors at full speed
 means a low-speed device: record with `--usb-speed low`. `export --ai` works while recording continues.
 

@@ -98,8 +98,9 @@ Row rowFromEvent(const QJsonObject& e, const QJsonObject& names) {
         r.hex = hexView(b);
         const QString a = names.value(QStringLiteral("a")).toString(QStringLiteral("PC"));
         const QString bn = names.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
-        r.dir = e.value(QStringLiteral("dir")).toString() == QLatin1String("a") ? 0 : 1;
-        r.who = r.dir == 0 ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
+        const bool lineA = e.value(QStringLiteral("dir")).toString() == QLatin1String("a");
+        r.dir = lineA != (pcByNames(a, bn) == 1) ? 0 : 1;
+        r.who = lineA ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
     } else if (r.kind == QLatin1String("mark")) {
         r.who = QStringLiteral("Mark %1").arg(e.value(QStringLiteral("n")).toInt());
         r.text = e.value(QStringLiteral("note")).toString();

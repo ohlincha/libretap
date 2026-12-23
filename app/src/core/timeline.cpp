@@ -73,8 +73,8 @@ RowText describe(const Project& p, const TItem& i) {
             const QJsonObject names = src.value(QStringLiteral("names")).toObject();
             const QString a = names.value(QStringLiteral("a")).toString(QStringLiteral("PC"));
             const QString bn = names.value(QStringLiteral("b")).toString(QStringLiteral("Instrument"));
-            r.dir = dir == QLatin1String("a") ? 0 : 1;
-            r.who = r.dir == 0 ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
+            r.dir = s.role(e);
+            r.who = dir == QLatin1String("a") ? a + QStringLiteral(" → ") + bn : bn + QStringLiteral(" → ") + a;
             if (src.value(QStringLiteral("kind")).toString() == QLatin1String("ethernet")) {   // which conversation
                 const QString conn = e.str("conn"), port = conn.section(QLatin1Char(':'), -1);
                 r.who += QStringLiteral(" (%1 %2)").arg(e.str("proto").toUpper(), port);
