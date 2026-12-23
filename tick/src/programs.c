@@ -496,8 +496,10 @@ static void choose_running(DWORD pid, const char *exe)
     sb_free(&b);
     if (r == IDNO) {
         char err[300];
-        if (tick_start_recording() && !attach_process(pid, base_of(exe), err, sizeof err))
+        if (tick_start_recording() && !attach_process(pid, base_of(exe), err, sizeof err)) {
+            ev_status("error", err);                /* also in the recording: the box may not be seen */
             MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR);
+        }
         return;
     }
     if (r != IDYES && r != IDOK) return;

@@ -16,13 +16,17 @@ public static class Shot {
   [DllImport("user32.dll", CharSet = CharSet.Ansi)] static extern IntPtr FindWindowA(string c, string n);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   public static bool Window(string cls, string file) {
     IntPtr h = FindWindowA(cls, null); R r;
     if (h == IntPtr.Zero || !GetWindowRect(h, out r)) return false;
     SetForegroundWindow(h); System.Threading.Thread.Sleep(400);
     using (Bitmap b = new Bitmap(r.r - r.l, r.b - r.t)) {
-      using (Graphics g = Graphics.FromImage(b)) g.CopyFromScreen(r.l, r.t, 0, 0, b.Size);
+      using (Graphics g = Graphics.FromImage(b)) {   // from the window itself: works with a locked screen, too
+        IntPtr dc = g.GetHdc(); bool ok = PrintWindow(h, dc, 2); g.ReleaseHdc(dc);
+        if (!ok) return false;
+      }
       b.Save(file);
     }
     return true;
@@ -43,7 +47,7 @@ function Shut($p) {                                 # politely, then by its numb
 }
 function End-Tick($t, $name) {
     & .\tickctl.exe status 2>&1 | Out-File -Encoding ASCII (Join-Path $out "$name.status.txt")
-    [void][Shot]::Window('TickRecorder', (Join-Path $out "$name.png"))
+    try { [void][Shot]::Window('TickRecorder', (Join-Path $out "$name.png")) } catch { Say "$name no picture: $_" }
     & .\tickctl.exe close | Out-Null
     if (-not $t.WaitForExit(8000)) { Say "$name Tick did not close"; Stop-Process -Id $t.Id -Force -ErrorAction SilentlyContinue; Start-Sleep 1 }
     else { Say "$name Tick closed" }
@@ -90,7 +94,13 @@ try {
         & .\tickctl.exe close | Out-Null            # the boxes are kept in Tick.ini
         if (-not $t.WaitForExit(5000)) { Stop-Process -Id $t.Id -Force }
         $t = Start-Mine 'Tick.exe' "`"$here\pair$b.exe`""
-        & .\tickctl.exe answer no 2>&1 | Out-File -Encoding ASCII "out\join$b.answer.txt"
+        for ($i = 0; $i -lt 40; $i++) {             # the question "restart?" comes a moment after the window
+            $a = (& .\tickctl.exe answer no 2>&1 | Out-String); $code = $LASTEXITCODE
+            if ($code -eq 0) { break }
+            Start-Sleep -Milliseconds 250
+        }
+        "$i $code $a" | Out-File -Encoding ASCII "out\join$b.answer.txt"
+        Start-Sleep 2; & .\tickctl.exe answer ok 2>&1 | Out-File -Append -Encoding ASCII "out\join$b.answer.txt"   # an error box?
         [void](Wait-End "out\join$b.log" 45); Say "join$b $(Alive "out\join$b.log")"
         if ($c.HasExited) { Say "join$b exit code $($c.ExitCode)" }
         Start-Sleep 1; End-Tick $t "join$b"
