@@ -265,7 +265,7 @@ static int system_process(const char *n)
 }
 
 /* security software: its scanners hold a device of their own driver (F-Secure's \Device\FSGK0 looked like an
- * interface card on Sally's PC, 2026-12-08) and sit in every file access; hooking them slowed the whole PC and
+ * interface card on an instrument PC, 2026-12-08) and sit in every file access; hooking them slowed the whole PC and
  * kept the vendor program from working.  Tick never listens to them. */
 static int security_process(const char *n)
 {
@@ -619,7 +619,7 @@ static DWORD finder_body(finder_arg *a, finder_big *F)
                 if (back[i].pid == hits[k].pid && (long)(GetTickCount() - back[i].next) < 0) wait = 1;
             if (wait) continue;
             /* interface-card devices: only a program with a window (the vendor program the operator works
-             * with); a background program that holds some driver's device is never hooked (Sally 2026-12-08) */
+             * with); a background program that holds some driver's device is never hooked (2026-12-08) */
             if (hits[k].kind == FS_DEVICE && !has_window(hits[k].pid)) {
                 if (!background) background = k + 1;
                 continue;

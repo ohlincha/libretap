@@ -2,7 +2,7 @@
 
 **Your instrument outlived its computer.**
 
-**Latest release: [0.1.23](https://github.com/ohlincha/libretap/releases/latest)**: with Tick 0.9.8, which shows live what it records, says in red when it cannot record, loses nothing in bursts of 1 MB, and records programs built with .NET. LibreTap: suggests which line of a serial tap is the PC, and statistics follow `relabel`.
+**Latest release: [0.1.23](https://github.com/ohlincha/libretap/releases/latest)** (24 December 2026), with Tick 0.9.8: Tick shows live what it records, also from .NET programs, says in red when it cannot record, and no longer hangs when it is closed.
 
 LibreTap liberates old lab instruments from the old PCs that run their vendor software. While an operator uses the
 vendor program as usual, LibreTap listens on a laptop: passive sniffers record every byte between the PC and the

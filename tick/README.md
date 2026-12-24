@@ -81,7 +81,7 @@ window still says *Nothing seen yet from NAME.EXE* or *NOT RECORDED* in red afte
    A program that an older Tick listened to keeps that Tick's listener until the program ends (a DOS program:
    until NTVDM ends, often only at a restart). Tick 0.8.3 reads a 0.5-0.7 listener's records ("The listener from
    an older Tick ... reading its records"); Tick 0.8.0-0.8.2 recorded nothing from such a program, only "records
-   lost" (Frankie, 2026-12-01; `tests/wine-test-oldhook.sh`). The program may be started before or after
+   lost" (`tests/wine-test-oldhook.sh`). The program may be started before or after
    Record; if it is closed, Tick looks again. Nothing else to choose. With **Network** ticked (from Tick 0.9.6),
    Tick looks for a program with a window that talks TCP to the PC's own network segment ("Tick found VENDOR.EXE,
    talking TCP to 10.10.0.1:8443"); a program found this way is recorded from then on, so to get its first
@@ -350,15 +350,17 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 
 ## Tested and untested
 
+Tick 0.9.8 (2026-12-24), *closing*: an earlier build of 0.9.8 once did not close within 8 s after a recording. Closing waited
+for the screenshot thread, and that thread, reading the title of the active window, which was Tick's own, waited for the
+closing one, up to 30 s (Stop could do the same). Fixed. In a Windows 10 VM (64 bit) Tick then closed 12 times of 12 (three
+runs of four recordings: 32- and 64-bit program, started from Tick and joined while running); under Wine, where the fault was
+provoked at every close, 16 of 16 (`tests/wine-test-close.sh`). Not tested with this version: Windows 2000, XP, 7 and 11.
+
 Tick 0.9.8 (2026-12-23), *.NET programs*: in a Windows 10 VM (VirtualBox) a test program that exchanges numbered messages
 over a .NET connection (net.tcp) was recorded. Started from Tick, 64 and 32 bit: all 400 messages, byte for byte, both
 directions. Joined while it was running, 64 and 32 bit: every message from the moment of joining (from about the 100th of 500) to the
-last. The two started from Tick were also recorded completely on a Windows 11 PC, with an earlier build of 0.9.8. Once in the four
-runs Tick did not close within 8 s after the recording (joined, 64 bit) and had to be ended; the recorded messages were complete.
-Cause: closing waited for the screenshot thread, and that thread, reading the title of the active window, which was Tick's
-own, waited for the closing one, up to 30 s (Stop could do the same). Under Wine the same fault was provoked at every close
-(`tests/wine-test-close.sh`); there it is fixed, 16 closes of 16. Not yet repeated on real Windows.
-All test suites pass under Wine, and the recording tests in a Windows XP VM. Untested: Windows 7, and any instrument with 0.9.8.
+last. With earlier builds of 0.9.8 the two started from Tick were also recorded completely on a Windows 11 PC, and the
+recording tests passed in a Windows XP VM. All test suites pass under Wine. Untested: any instrument with 0.9.8.
 
 Tick 0.9.6 (2026-12-09), *network on real Windows*: in a Windows 10 VM (VirtualBox) an FTIR vendor program that
 talks HTTP to its bench through WinINet was run against an emulated bench. Started from Tick, every request and
@@ -374,7 +376,7 @@ itself"), named pipes are no longer listed as devices, long device names no long
 `make test` and the Wine suites pass. **Not tested:** the vendor program's own TLS traffic to a real instrument,
 Windows XP and 11 for these changes.
 
-Tick 0.9.5 (2026-12-08), *never security software or background programs*: on Sally's PC (Windows XP) 0.9.4's
+Tick 0.9.5 (2026-12-08), *never security software or background programs*: on an instrument PC (Windows XP) 0.9.4's
 interface-card finder took F-Secure's scanner (it holds `\Device\FSGK0`) for the instrument program and loaded its
 DLL into it; the whole PC slowed and the vendor program did not work properly. Tick now never listens to known
 antivirus and security programs, and for interface cards only to a program that shows a window (the one the

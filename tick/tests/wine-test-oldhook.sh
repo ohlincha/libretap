@@ -1,6 +1,6 @@
 #!/bin/sh
 # A program that an older Tick (0.7.0) listened to keeps that Tick's hook until it ends. The new Tick must
-# still record it (on Frankie's PC, Tick 0.8.1 recorded nothing from an NTVDM that Tick 0.7.0 had hooked
+# still record it (on an instrument PC, Tick 0.8.1 recorded nothing from an NTVDM that Tick 0.7.0 had hooked
 # the day before). Sequence, one program run: Tick 0.7.0 records 8 s and closes; the new Tick records 8 s.
 # The new session must hold serial data in both directions (the old one is only reported: 0.9.6 can hang by itself on Stop).
 #   tests/wine-test-oldhook.sh OLD_TICK_EXE [WINVER] [SCRATCH]
