@@ -18,6 +18,7 @@ const char *finder_status(void) { return ""; }
 #else
 
 #include "findscan.h"
+#include "syslib.h"
 #include "resource.h"
 
 #define FS_NET 8        /* a hit of the finder's own: a TCP connection to the PC's own network segment */
@@ -342,7 +343,7 @@ static void read_onlink(onlink_nets *o)
     u32 i;
     o->n = 0;
     o->when = GetTickCount();
-    if (!ip) ip = LoadLibraryA("iphlpapi.dll");
+    if (!ip) ip = sys_library("iphlpapi.dll");
     if (!ip || !(ga = (GETIPADDR)(void *)GetProcAddress(ip, "GetIpAddrTable"))) return;
     if (ga(0, &sz, FALSE) != 122 || !sz) return;
     sz += 512;
@@ -374,7 +375,7 @@ static void *tcp_table(void)
     GETXTCP gt;
     DWORD sz = 0;
     int i;
-    if (!ip) ip = LoadLibraryA("iphlpapi.dll");
+    if (!ip) ip = sys_library("iphlpapi.dll");
     if (!ip || !(gt = (GETXTCP)(void *)GetProcAddress(ip, "GetExtendedTcpTable"))) return 0;
     for (i = 0; i < 4; i++) {
         void *t;

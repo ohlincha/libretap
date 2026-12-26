@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "findscan.h"
 #include "devnames.h"
+#include "syslib.h"
 
 /* ---------------- ntdll, the parts used ---------------- */
 
@@ -580,7 +581,7 @@ int fs_init(void)
     p_p32first = (TH32WALK)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "Process32First");
     p_p32next = (TH32WALK)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "Process32Next");
     if (!p_p32first || !p_p32next) p_th32snap = 0;
-    adv = LoadLibraryA("advapi32.dll");
+    adv = sys_library("advapi32.dll");
     if (adv) {
         p_regopen = (REGOPEN)(void *)GetProcAddress(adv, "RegOpenKeyExA");
         p_regenum = (REGENUM)(void *)GetProcAddress(adv, "RegEnumValueA");

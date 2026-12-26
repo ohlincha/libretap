@@ -66,7 +66,7 @@ Source kinds:
 | `serial-tap` | LibreTap | two listen-only lines; `dir` is `a` (PC's TX) or `b` (instrument's TX); `names` gives labels. Leads found reversed: `pc` (`a` or `b`, written by `relabel`) is the PC's line; without it, a line named exactly "PC" or "Computer" counts |
 | `usb-pico` | LibreTap | Pico USB sniffer (usb-sniffer-lite or USB Sniffer Stream): `usb` events (control transfers, resets) and `data` per endpoint (below) |
 | `ethernet` | LibreTap | pcapng in `raw/`; `data` per TCP chunk / UDP datagram, `packet` summaries (below) |
-| `usbpcap` | LibreTap (import) | a Windows USBPcap capture read in: the same `usb` / `data` events as `usb-pico` |
+| `usbpcap` | LibreTap (import), Tick 0.10 | a Windows USBPcap capture: the same `usb` / `data` events as `usb-pico`. LibreTap's import writes them to `events.jsonl`; Tick leaves the capture as a file (below) |
 | `camera` | LibreTap | stills of the instrument PC's screen |
 | `logic` | LibreTap | logic analyser captures (8 digital inputs): `logic` events, samples in `raw/logic_NNN.bin` (below) |
 | `screen` | Tick | screenshots (full frames and changed regions) |
@@ -137,6 +137,14 @@ the capture saw its descriptor). Imported USBPcap captures (`usbpcap`) keep only
 (by USB id or address; hubs optionally); the source entry lists them (`devices`) and counts the left-out transfers
 (`dropped_transfers`). Bulk transfers of USB-serial bridges are joined into lines there (until CR/LF, a 0.3 s pause
 or the other direction), since such bridges often carry one character per transfer.
+
+Tick (0.10) records USB with USBPcap into `usb.pcap` (link type 249) in the session folder, holding only the chosen device;
+`events.jsonl` has no copy of it. Its source entry: `{"id":"usb","kind":"usbpcap","file":"usb.pcap","name":"Lab Instrument",
+"device":"1234:5678","pcap_clock":"UTC","pcap_offset_us":-1500}`. A packet's time + `pcap_offset_us` is the session's `t`.
+`pcap_offset_end_us` is the same offset measured at Stop (absent after a crash): less than 1 s from the first, the clocks
+drifted and the offset goes evenly from one to the other between `started` and `ended`; otherwise the first one counts.
+LibreTap reads the file when it opens the session and shows its transfers among the other events. The last packet can be
+incomplete (computer switched off): readers use what comes before it.
 
 Control transfers (endpoint 0) are `usb` events, with the data stage in `hex` except for descriptors (decoded in
 `what`). Bulk and interrupt payload is `data`, merged per endpoint until a short packet or a 10 ms pause (interrupt:

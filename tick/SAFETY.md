@@ -2,7 +2,16 @@
 
 Short answer: **recording the screen is very low risk**; **listening to the vendor program** puts a small piece of
 Tick inside that program, which is a real risk. This page says exactly what Tick does, what can go wrong and what
-you do then. It describes Tick 0.9.8.
+you do then. It describes Tick 0.10.0.
+
+## What the listener does at the edges (Tick 0.9.9)
+
+- When the program ends, the listener stops at once: what DLLs still send while they are being unloaded is not recorded.
+- It never waits longer than 0.2 s for itself. If a thread of the program was stopped inside the listener, calls pass
+  unrecorded until it goes on; the session says so and counts them as lost.
+- A DLL that a module of the program would have loaded at its first call stays loaded until the program ends.
+
+`tests/wine-test-hooksafe.sh` checks this under Wine.
 
 ## Automatic attaching (Tick 0.7.0 and later; tested on real Windows XP and 10 in virtual machines and on three instrument PCs)
 
@@ -176,6 +185,31 @@ errors unchanged, never waiting). Data the program sends over the network is in 
 session if the program sends passwords or private data in plain text (or, from Tick 0.9.0, through OpenSSL:
 see *TLS* below). *Tested under Wine* with 32- and 64-bit test
 programs (network to a local fake instrument; a device handle with HID calls); *not tested* with a real USB device.
+
+From Tick 0.10.0 the box **USB** works differently: see the next part. The above then holds for USB only when a program is
+started from *Settings... > Start a program...*.
+
+## USB, recorded from outside (new in Tick 0.10.0; Windows 7 and later)
+
+- **Nothing is put into the instrument's program.** Tick reads the traffic from the driver USBPcap, which sits below the
+  device's own driver. It only listens: it sends nothing to the device you record.
+- **What is installed:** the official, unchanged USBPcap 1.5.4.0 (a Windows driver and the program USBPcapCMD), only after
+  you say yes, and only once per computer. It needs one restart. The driver then stays loaded for all USB ports until you
+  remove it, also when Tick is not running. A driver can disturb USB devices; if one stops working after the restart, remove
+  USBPcap. On a computer managed by an IT department ask them first.
+- **Administrator rights** are used for three things: the installer, reading from the driver (Windows asks once per
+  recording; a second Tick.exe without a window does this and ends with the recording), and the removal. Tick itself
+  runs without them.
+- **Only the device you choose is recorded.** The driver sees all devices on the same USB controller; Tick checks the address
+  of every packet and writes only those of your device. When it is unplugged, Tick stops writing until it is back.
+- **Never recorded:** keyboards, mice and other input devices, storage (USB sticks, disks), hubs, card readers, Bluetooth
+  adapters, a device with such a part among others, and a device Windows cannot describe. They are not in the list.
+- **Checked before it is written:** what a device sends waits in memory for up to 0.3 s and goes into the file only after Tick
+  has seen that your device is still the one at that address, so a keyboard plugged in instead of it never gets in. The part
+  with administrator rights opens no files; it writes only into the file that Tick, without those rights, has made.
+- **To remove it:** *Settings... > Remove the USB driver*, or USBPcap in Windows' list of programs; then restart.
+
+*Tested* under Wine with a stand-in for USBPcapCMD. *Not tested* with the real driver and a real instrument.
 
 ## TLS: encrypted connections (new in Tick 0.9.0)
 

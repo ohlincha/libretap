@@ -15,6 +15,7 @@
 namespace lt {
 
 class SessionWriter;
+struct Event;
 
 struct UsbPcapFilter {
     QStringList ids;               // "ba8c:1688" (vid:pid, hex)
@@ -43,5 +44,10 @@ struct UsbPcapResult {
 bool scanUsbPcap(const QString& file, UsbPcapResult* out, QString* error);
 // Writes the chosen devices' transfers into the session (source id "usb", kind "usbpcap").
 bool importUsbPcap(const QString& file, SessionWriter* w, const UsbPcapFilter& f, UsbPcapResult* out, QString* error);
+// The USB recording beside a Tick session (its source: kind "usbpcap", "file", "device", "pcap_offset_us"): every
+// transfer in it as events of that source, on the session's clock. Tick wrote only the chosen device, so all are kept.
+// What is missing or cut off is said in one sentence in *note; the events before it are there.
+// started, ended: the session's, in seconds (0: not known), for a clock that drifted ("pcap_offset_end_us").
+void readTickUsb(const QString& folder, const QJsonObject& source, double started, double ended, std::vector<Event>* events, QString* note);
 
 }  // namespace lt

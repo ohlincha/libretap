@@ -30,6 +30,7 @@ public:
     void feed(const QByteArray& more);             // more bytes of the file
     std::vector<Packet> take();                    // packets parsed so far (then forgotten)
     QString error;                                 // not a capture file, …
+    qsizetype pending() const { return buf_.size() - pos_; }   // bytes of a header or packet that is not complete
     static bool readFile(const QString& path, std::vector<Packet>* out, QString* error);
 
 private:

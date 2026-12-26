@@ -4,6 +4,11 @@
 #define IDR_HELPER64    4
 #define IDD_ADV         100
 #define IDD_PROGRAMS    102
+#define IDD_USB         103
+#define IDC_ULIST       1030
+#define IDC_UNPLUG      1031
+#define IDC_USBREMOVE   1032
+#define IDC_UHEAD       1033
 
 #define IDC_INTERVAL    1001
 #define IDC_FULLEVERY   1002

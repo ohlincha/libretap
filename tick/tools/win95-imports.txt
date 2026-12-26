@@ -10,6 +10,13 @@ kernel32.dll GlobalMemoryStatus
 kernel32.dll OpenEventA
 kernel32.dll CreateFileA
 kernel32.dll CreateFileMappingA
+kernel32.dll CreateFileW
+kernel32.dll CreateMutexA
+kernel32.dll CreatePipe
+kernel32.dll DeviceIoControl
+kernel32.dll OpenMutexA
+kernel32.dll PeekNamedPipe
+kernel32.dll ReleaseMutex
 kernel32.dll CreateProcessA
 kernel32.dll CreateThread
 kernel32.dll DeleteCriticalSection
@@ -65,6 +72,7 @@ kernel32.dll InterlockedIncrement
 kernel32.dll LeaveCriticalSection
 kernel32.dll LoadLibraryA
 kernel32.dll LoadResource
+kernel32.dll LocalFree
 kernel32.dll LockResource
 kernel32.dll MapViewOfFile
 kernel32.dll MoveFileA
@@ -78,6 +86,7 @@ kernel32.dll ReadProcessMemory
 kernel32.dll RemoveDirectoryA
 kernel32.dll ResumeThread
 kernel32.dll SetErrorMode
+kernel32.dll SetEndOfFile
 kernel32.dll SetEvent
 kernel32.dll SetFilePointer
 kernel32.dll SetLastError
@@ -145,6 +154,7 @@ user32.dll KillTimer
 user32.dll LoadCursorA
 user32.dll LoadIconA
 user32.dll MessageBoxA
+user32.dll PeekMessageA
 user32.dll PostMessageA
 user32.dll PostQuitMessage
 user32.dll RegisterClassA
@@ -193,3 +203,5 @@ kernel32.dll FlushInstructionCache
 kernel32.dll IsBadWritePtr
 kernel32.dll SetUnhandledExceptionFilter
 kernel32.dll GetEnvironmentVariableA
+user32.dll MsgWaitForMultipleObjects
+kernel32.dll SetCurrentDirectoryA

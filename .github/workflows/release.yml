@@ -245,10 +245,7 @@ jobs:
       - name: Package
         run: |
           v=$(sed -n 's/.*TICK_VERSION *"\([^"]*\)".*/\1/p' src/*.h | head -1)
-          mkdir -p dist/Tick
-          cp build/Tick.exe build/TickEyes.exe README.md SAFETY.md dist/Tick/
-          (cd dist/Tick && sha256sum Tick.exe TickEyes.exe README.md SAFETY.md > SHA256SUMS && cat SHA256SUMS)
-          (cd dist && zip -qr "Tick-${v:-dev}-Windows.zip" Tick)
+          make windows-zip      # with the USBPcap installer; fails when its SHA-256 differs
           mkdir -p dist/TickTestKit/windows dist/TickTestKit/linux
           cp build/demo/DemoMeter.exe build/demo/DemoInstrument.exe dist/TickTestKit/windows/
           cp build/demo/demo-instrument dist/TickTestKit/linux/ && cp demo/README.txt build/Tick.exe dist/TickTestKit/

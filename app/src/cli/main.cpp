@@ -1,5 +1,6 @@
 // LibreTapCLI: record without the window, control a running LibreTap (GUI or headless), read recordings.
 // Every command takes --json for machine-readable output (one JSON object; `record --json` prints one per event).
+#include <QTemporaryDir>
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
@@ -39,6 +40,7 @@
 #include "core/serialtap.h"
 #include "core/timeline.h"
 #include "core/util.h"
+#include "core/zipfile.h"
 
 using namespace lt;
 
@@ -72,7 +74,7 @@ not first (`guess` listens instead of recording). Then `mark` before every chang
   LibreTapCLI sessions                       recordings in the workspace (~/LibreTap or $LIBRETAP_HOME)
   LibreTapCLI show REC [--hex] [--frames]    a recording as text (REC: folder, name, or "latest")
   LibreTapCLI match A B [--save]             clock offset and drift of session B against session A
-  LibreTapCLI import REC SESSION [--offset S]   add a session folder (e.g. from Tick) to a recording and match the
+  LibreTapCLI import REC SESSION [--offset S]   add a session folder or ZIP (e.g. from Tick) to a recording and match the
                                              clocks (refused below 60 % confidence); --offset S: session t + S =
                                              recording t, set by hand
   LibreTapCLI decode-usb DUMP [--low] [--ftdi]   decode a usb-sniffer-lite text dump (or raw/usb_stream.bin) into transfers
@@ -149,15 +151,22 @@ QString newestProject(const QString& ws) {
     return {};
 }
 
-// A folder, a name in the workspace (project or session inside one), or "latest".
+QString gZipError;   // why the ZIP given as a recording could not be opened
+
+// A folder, a ZIP holding one, a name in the workspace (project or session inside one), or "latest".
 QString resolve(const QString& x) {
     if (QFileInfo(x).isDir()) return QFileInfo(x).absoluteFilePath();
+    if (x.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive) && QFileInfo(x).isFile()) return openZip(x, workspaceDir(), &gZipError);
     const QString ws = workspaceDir();
     if (x == QLatin1String("latest")) return newestProject(ws);
     if (QFileInfo(QDir(ws).filePath(x)).isDir()) return QDir(ws).filePath(x);
     for (const QString& p : QDir(ws).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
         if (QFileInfo(QDir(ws).filePath(p + QLatin1Char('/') + x)).isDir()) return QDir(ws).filePath(p + QLatin1Char('/') + x);
     return {};
+}
+
+QString noRecording(const QString& target) {
+    return gZipError.isEmpty() ? QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target) : gZipError;
 }
 
 QString describeEventLine(const QJsonObject& e, double t0, bool pcB) {
@@ -512,7 +521,7 @@ struct Rec {
 bool openRec(const QString& target, Rec* r, QString* err) {
     const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
     if (path.isEmpty()) {
-        *err = QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target);
+        *err = noRecording(target);
         return false;
     }
     if (!Project::load(path, &r->p, err)) return false;
@@ -520,6 +529,9 @@ bool openRec(const QString& target, Rec* r, QString* err) {
     r->msgs = messages(r->p, r->tl, &r->sideNotes);
     if (!gJson)
         for (const QString& n : r->sideNotes) err_(QStringLiteral("note: %1").arg(n));
+    if (!gJson)
+        for (const ProjectSession& s : r->p.sessions)
+            for (const QString& n : s.session.notes) err_(QStringLiteral("note: %1").arg(n));
     return true;
 }
 
@@ -1002,7 +1014,8 @@ QJsonObject sessionSummary(const ProjectSession& ps) {
             {QStringLiteral("drift"), ps.drift},
             {QStringLiteral("how"), ps.how},
             {QStringLiteral("cut_off"), s.cutOff},
-            {QStringLiteral("bad_lines"), s.badLines}};
+            {QStringLiteral("bad_lines"), s.badLines},
+            {QStringLiteral("notes"), QJsonArray::fromStringList(s.notes)}};
 }
 
 void printPicture(const QJsonObject& o) {
@@ -1176,7 +1189,7 @@ int cmdShow(const QStringList& args) {
         else target = a;
     }
     const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
-    if (path.isEmpty()) return fail(QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target));
+    if (path.isEmpty()) return fail(noRecording(target));
     Project p;
     QString err;
     if (!Project::load(path, &p, &err)) return fail(err);
@@ -1217,6 +1230,7 @@ int cmdShow(const QStringList& args) {
                 .arg(s.session.name(), s.session.recorder(), src.join(QStringLiteral(", ")), s.how,
                      s.how == QLatin1String("reference") ? QString() : QStringLiteral(" offset %1 s drift %2 ppm").arg(s.offset, 0, 'f', 3).arg(s.drift * 1e6, 0, 'f', 1)));
         if (s.session.cutOff) out(QStringLiteral("  (its last line was cut off and is ignored)"));
+        for (const QString& n : s.session.notes) out(QStringLiteral("  %1").arg(n));
     }
     for (const TItem& it : tl.rows) {
         const RowText r = describe(p, it);
@@ -1244,7 +1258,7 @@ int cmdShow(const QStringList& args) {
 bool loadSession(const QString& x, Session* s, QString* err) {
     const QString path = resolve(x);
     if (path.isEmpty()) {
-        *err = QStringLiteral("no session %1").arg(x);
+        *err = gZipError.isEmpty() ? QStringLiteral("no session %1").arg(x) : gZipError;
         return false;
     }
     return Session::load(path, s, err);
@@ -1279,7 +1293,7 @@ int cmdRelabel(const QStringList& args) {
     if (swap == !names.isEmpty() || (!swap && (n.size() != 2 || n[0].trimmed().isEmpty() || n[1].trimmed().isEmpty())))
         return fail(QStringLiteral("relabel REC --names A,B (line a first, comma, no space) or relabel REC --swap"), 2);
     const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
-    if (path.isEmpty()) return fail(QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target));
+    if (path.isEmpty()) return fail(noRecording(target));
     Project p;
     QString err;
     if (!Project::load(path, &p, &err)) return fail(err);
@@ -1331,7 +1345,7 @@ int cmdTail(const QStringList& args) {
         else target = args[i];
     }
     const QString path = resolve(target.isEmpty() ? QStringLiteral("latest") : target);
-    if (path.isEmpty()) return fail(QStringLiteral("no recording %1 (try LibreTapCLI sessions)").arg(target));
+    if (path.isEmpty()) return fail(noRecording(target));
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
     size_t shown = 0;
@@ -1437,12 +1451,17 @@ int cmdImport(const QStringList& argsIn) {
         haveOffset = true;
         args.remove(k, 2);
     }
-    if (args.size() != 2) return fail(QStringLiteral("import RECORDING SESSION-FOLDER [--offset SECONDS]"), 2);
+    if (args.size() != 2) return fail(QStringLiteral("import RECORDING SESSION-FOLDER-OR-ZIP [--offset SECONDS]"), 2);
     Project p;
     QString err;
     if (!Project::load(resolve(args[0]), &p, &err)) return fail(err);
     if (!p.isSaved()) return fail(QStringLiteral("%1 is not a recording folder").arg(args[0]));
     int idx = -1;
+    QTemporaryDir unpacked;   // a ZIP: addSession copies the session into the recording
+    if (args[1].endsWith(QLatin1String(".zip"), Qt::CaseInsensitive) && QFileInfo(args[1]).isFile()) {
+        args[1] = openZip(args[1], unpacked.path(), &err);
+        if (args[1].isEmpty()) return fail(err);
+    }
     if (!p.addSession(args[1], &err, &idx)) return fail(err);
     const MatchResult m = idx <= 0 ? MatchResult{} : haveOffset ? setOffsetInProject(p, 0, idx, offset) : matchInProject(p, 0, idx);
     if (!p.save(&err)) return fail(err);

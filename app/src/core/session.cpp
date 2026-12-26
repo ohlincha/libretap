@@ -1,6 +1,7 @@
 #include "session.h"
 
 #include <QRegularExpression>
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 
+#include "usbpcap.h"
 #include "util.h"
 
 namespace lt {
@@ -128,6 +130,25 @@ bool Session::load(const QString& folder, Session* out, QString* error) {
             s.events.push_back(std::move(e));
         }
     }
+    // Tick keeps USB as USBPcap wrote it, in a file of its own: read in here, so every view and command has it
+    QJsonArray sources = s.sources();
+    for (qsizetype i = 0; i < sources.size(); ++i) {
+        QJsonObject src = sources[i].toObject();
+        if (src.value(QStringLiteral("kind")).toString() != QLatin1String("usbpcap") || !src.contains(QStringLiteral("pcap_offset_us"))) continue;
+        QString note;
+        const auto seconds = [&s](const QString& key) {
+            const QDateTime d = QDateTime::fromString(s.meta.value(key).toString(), Qt::ISODateWithMs);
+            return d.isValid() ? double(d.toMSecsSinceEpoch()) / 1000 : 0.0;
+        };
+        readTickUsb(s.folder, src, seconds(QStringLiteral("started")), seconds(QStringLiteral("ended")), &s.events, &note);
+        if (!note.isEmpty()) s.notes << note;
+        if (!src.contains(QStringLiteral("label"))) {
+            const QString name = src.value(QStringLiteral("name")).toString(), id = src.value(QStringLiteral("device")).toString();
+            src.insert(QStringLiteral("label"), name.isEmpty() ? QStringLiteral("USB %1").arg(id) : QStringLiteral("%1 (USB %2)").arg(name, id));
+            sources[i] = src;
+        }
+    }
+    s.meta.insert(QStringLiteral("sources"), sources);
     std::stable_sort(s.events.begin(), s.events.end(), [](const Event& a, const Event& b) { return a.t < b.t; });
     *out = std::move(s);
     return true;

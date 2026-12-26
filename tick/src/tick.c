@@ -9,6 +9,8 @@
 #include "tick.h"
 #include "conn.h"
 #include "resource.h"
+#include "syslib.h"
+#include "usbcap.h"
 #ifndef TICK_SCREEN_ONLY
 #include "finder.h"
 #endif
@@ -159,6 +161,10 @@ static void status_line3(sbuf *b, int rec)
     const char *fs = finder_status();
     char h1[2], h2[2];
     if (findout_running()) sb_str(b, findout_status());
+    else if (usb_recording()) sb_str(b, usb_status());
+    else if (!rec && g_cfg.find_usb)
+        sb_str(b, usb_possible() ? "Press Record, then choose the device. USB is recorded alone.\r\n"
+                                 "Instrument on a COM port, also through a USB adapter: choose Serial." : "USB needs Windows 7 or later.");
     else if (rec && listener_failed(h1, sizeof h1, h2, sizeof h2)) sb_str(b, listener_status());
     else if (listener_running()) {                  /* what is recorded: the live view below */
         if (fs[0]) sb_str(b, fs);
@@ -254,7 +260,7 @@ typedef BOOL (WINAPI *SHGPFIL)(void *, LPSTR);
 typedef LONG (WINAPI *COINIT)(void *);
 static int ask_folder(char *out)
 {
-    HMODULE sh = LoadLibraryA("shell32.dll"), ole = LoadLibraryA("ole32.dll");
+    HMODULE sh = sys_library("shell32.dll"), ole = sys_library("ole32.dll");
     SHBFF bff = sh ? (SHBFF)(void *)GetProcAddress(sh, "SHBrowseForFolderA") : 0;
     SHGPFIL gp = sh ? (SHGPFIL)(void *)GetProcAddress(sh, "SHGetPathFromIDListA") : 0;
     COINIT ci = ole ? (COINIT)(void *)GetProcAddress(ole, "CoInitialize") : 0;
@@ -329,11 +335,15 @@ static int find_kinds(void)
 #endif
 
 /* find: look for the program that uses the ticked kinds (finder.c) */
+static void stop_recording(void);
 static int start_recording(int find)
 {
     char err[200];
     if (session_active()) return 1;
     if (find) cfg_sync_kinds();
+#ifndef TICK_SCREEN_ONLY
+    if (find && g_cfg.find_usb && !usb_choose(hinst)) return 0;
+#endif
     if (!session_start(err, sizeof err)) {
         /* not next to Tick.exe (write-protected stick, read-only folder): ask, never guess */
         if (session_stuck()) { MessageBoxA(g_hwnd, err, "Tick", MB_OK | MB_ICONERROR); return 0; }
@@ -352,7 +362,9 @@ static int start_recording(int find)
     capture_start();
     listener_session_changed();
 #ifndef TICK_SCREEN_ONLY
-    if (find && find_kinds()) finder_start(find_kinds());
+    if (find && g_cfg.find_usb) {               /* from outside: nothing is put into the instrument's program */
+        if (!usb_start()) { stop_recording(); return 0; }
+    } else if (find && find_kinds()) finder_start(find_kinds());
 #else
     (void)find;
 #endif
@@ -369,6 +381,7 @@ static void stop_recording(void)
     if (!session_active()) return;
     capture_stop();
 #ifndef TICK_SCREEN_ONLY
+    usb_stop();
     listener_pause();
 #endif
     if (session_pending_kb() > 1024) {      /* a slow stick: closing takes a moment */
@@ -857,6 +870,7 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
         CheckDlgButton(d, IDC_COPYSET, g_cfg.copy_settings ? BST_CHECKED : BST_UNCHECKED);
 #else
         ShowWindow(GetDlgItem(d, IDC_STARTPROG), SW_HIDE);
+        ShowWindow(GetDlgItem(d, IDC_USBREMOVE), SW_HIDE);
         ShowWindow(GetDlgItem(d, IDC_STARTPROGTXT), SW_HIDE);
         ShowWindow(GetDlgItem(d, IDC_COPYSET), SW_HIDE);
 #endif
@@ -906,6 +920,9 @@ static INT_PTR CALLBACK adv_dlg(HWND d, UINT m, WPARAM w, LPARAM l)
             sb_free(&b);
             return TRUE;
         }
+#ifndef TICK_SCREEN_ONLY
+        case IDC_USBREMOVE: usb_remove_driver(); return TRUE;
+#endif
         case IDC_STARTPROG:         /* the programs dialog opens from the main window, after this one */
             EndDialog(d, IDCANCEL);
             PostMessageA(g_hwnd, WM_COMMAND, MAKEWPARAM(IDC_PROG, BN_CLICKED), 0);
@@ -1016,6 +1033,15 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
             else if (LOWORD(w) == IDC_FUSB) { g_cfg.find_usb = on; put_int("find_usb", (u32)on); }
             else if (LOWORD(w) == IDC_FCARD) { g_cfg.find_card = on; put_int("find_card", (u32)on); }
             else { g_cfg.find_net = on; put_int("find_net", (u32)on); }
+            if (on) {                           /* USB is recorded from outside, the others inside the program: one or the other */
+                int usb = LOWORD(w) == IDC_FUSB;
+                if (usb) g_cfg.find_serial = g_cfg.find_net = g_cfg.find_card = 0;
+                else g_cfg.find_usb = 0;
+                put_int("find_usb", (u32)g_cfg.find_usb); put_int("find_serial", (u32)g_cfg.find_serial);
+                put_int("find_net", (u32)g_cfg.find_net); put_int("find_card", (u32)g_cfg.find_card);
+                SendMessageA(h_fusb, BM_SETCHECK, (WPARAM)g_cfg.find_usb, 0); SendMessageA(h_fser, BM_SETCHECK, (WPARAM)g_cfg.find_serial, 0);
+                SendMessageA(h_fnet, BM_SETCHECK, (WPARAM)g_cfg.find_net, 0); SendMessageA(h_fcard, BM_SETCHECK, (WPARAM)g_cfg.find_card, 0);
+            }
             cfg_sync_kinds();
             update_status();
             return 0;
@@ -1221,6 +1247,13 @@ void __stdcall TickMain(void)
         char a[32];
         skip_arg(skip_arg(GetCommandLineA(), 0, 0), a, sizeof a);
         if (!lstrcmpiA(a, "/survey-worker")) ExitProcess(findout_worker());
+        if (!lstrcmpiA(a, "/usb-worker")) {
+            char *q;
+            GetModuleFileNameA(0, g_exe_dir, sizeof g_exe_dir);
+            for (q = g_exe_dir + lstrlenA(g_exe_dir); q > g_exe_dir && q[-1] != '\\'; q--) ;
+            *q = 0;
+            ExitProcess(usb_worker());
+        }
     }
 #endif
     /* no "insert a disk" boxes if the USB stick is pulled */

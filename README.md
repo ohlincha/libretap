@@ -14,7 +14,7 @@ what was on the screen. From that, you or an AI assistant can write new software
 | Windows | the `.exe` installer |
 | macOS | the `.dmg` |
 | Debian 13, Ubuntu 24.04 | the `.deb`, or `sudo apt install libretap` from the [APT repository](https://ohlincha.github.io/apt) |
-| Old instrument computer, Windows 2000 to 11 | **Tick**: `Tick-…-Windows.zip`. Nothing to install: it runs from a USB stick |
+| Old instrument computer, Windows 2000 to 11 | **Tick**: `Tick-…-Windows.zip`. Runs from a USB stick; only USB recording installs a driver, and Tick removes it again |
 
 Recording network traffic needs a permission, which the installers set up: [what they change](docs/INSTALL.md).
 
@@ -27,7 +27,7 @@ spectrometer with its explanation.
 |---|---|---|
 | RS-232 | Serial tap | Two USB–RS-232 adapters and a DB-9 tap: [guide](docs/hardware/serial-tap-build.pdf) |
 | Ethernet | Port mirroring | A switch that can do it, for example TP-Link TL-SG105E: [guide](docs/hardware/switch-setup.pdf) |
-| USB | Wireshark with USBPcap on the instrument's computer, then import the file | Administrator rights there |
+| USB | Tick on the instrument's computer, Windows 7 or later. It asks before it installs the small driver it needs (USBPcap) | Administrator rights there, one restart |
 | USB up to 12 Mbit/s, nothing may be installed | USB sniffer | A Raspberry Pi Pico in the cable: [guide](docs/hardware/usb-sniffer-build.pdf) |
 | Anything, on the old computer itself | Tick | A USB stick |
 
@@ -46,7 +46,7 @@ All ways to record, and the logic analyser: [docs/SOURCES.md](docs/SOURCES.md). 
 
 ## Tick
 
-A small program for the old computer. It records the screen and what the instrument's software sends to its ports, and LibreTap opens the
+A small program for the old computer. It records the screen and what the instrument's software sends to its ports, or everything a USB instrument says, and LibreTap opens the
 result (*Add Tick session…*). *Copy Tick to a USB stick…* in LibreTap puts it on a stick.
 
 Some virus scanners stop Tick, because it looks into another program. On a computer that others manage, ask them first.
@@ -60,7 +60,7 @@ window. For AI assistants: [AGENTS.md](AGENTS.md).
 
 | | Tried | Not yet |
 |---|---|---|
-| Tick | On instrument computers, from Windows XP on | |
+| Tick | On instrument computers, from Windows XP on. USB: on Windows 10 with an emulated instrument | USB with a real instrument |
 | LibreTap | Simulated instruments, network captures, sessions from Tick | The serial tap and the camera beside a real instrument |
 
 If you use one of them, please tell us how it went.

@@ -851,6 +851,7 @@ bool exportForAi(const Project& p, const QString& dir, QString* index, QString* 
         QStringList src;
         for (const QJsonValue& v : s.session.sources()) src << v.toObject().value(QStringLiteral("label")).toString();
         md << QStringLiteral("- %1 (%2): %3; clock: %4").arg(s.session.name(), s.session.recorder(), src.join(QStringLiteral(", ")), s.how);
+        for (const QString& n : s.session.notes) md << QStringLiteral("  - ") + n;
     }
     if (!sideNotes.isEmpty()) {
         md << QString() << QStringLiteral("**Sides:** the names of the two lines look reversed; traffic.txt keeps the "

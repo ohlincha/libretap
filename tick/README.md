@@ -54,6 +54,20 @@ counters in the window also count bytes of such a send that failed only later. I
 window still says *Nothing seen yet from NAME.EXE* or *NOT RECORDED* in red after two minutes, Tick cannot see the data: record the network itself
 (a switch with port mirroring and Wireshark) or, for a serial port, use a serial tap.
 
+## USB (Windows 7 and later)
+
+Tick 0.10.0 records an instrument on USB from outside with the driver USBPcap; it puts nothing into the instrument's
+program. Tick asks before it starts the official USBPcap installer (administrator rights, one restart; on a managed
+computer ask the IT department first). To remove it: Settings, "Remove the USB driver".
+Tick USB and Record, then choose the device. Windows asks for administrator rights once per recording. The transfers are in
+`usb.pcap` in the session folder (opens in Wireshark); `pcap_offset_us` in `session.json` is added to its times to get
+the session's clock. LibreTap 0.1.24 shows them on one time line with clicks and pictures.
+USB is recorded alone, without Serial, Network or Interface card. Instrument on a COM port, also through a USB adapter:
+choose **Serial**.
+
+Keyboards, mice, other input devices, storage, hubs, card readers and Bluetooth adapters are never recorded. A device
+that has such a part among others is left out as a whole, and so is one Windows cannot describe.
+
 ## Use
 
 1. Copy `Tick.exe` to a USB stick (or any folder) and double-click it on the instrument PC. Get it from the
@@ -330,6 +344,7 @@ and python3 for the native tests.
 ```
 make              # build/Tick.exe (TickHook.dll, TickHook64.dll, TickHelper64.exe inside) and build/TickEyes.exe
 make check        # import allow-list check (tools/check-imports.sh) + native unit tests
+make windows-zip  # dist/Tick-VERSION-Windows.zip as released; downloads the USBPcap installer and checks its SHA-256
 make linux        # build/linux/tick (static) with libtickhook.so inside
 make tools-test   # test helpers for Wine runs: tickctl.exe, fakevendor.exe, fakewinvendor.exe, mklink.exe, ...
 WINE=/path/to/wine tests/wine-test.sh win2k /tmp/tickwine     # end-to-end under Wine + Xvfb
@@ -349,6 +364,16 @@ TickEyes.exe or TickHook.dll imports a function that is not in
 `tools/win95-imports.txt` (functions present in both Windows 95 and 2000) or if the PE version is above 4.0.
 
 ## Tested and untested
+
+Tick 0.10.0 (2026-12-26), *USB from outside*: tested on Windows 10 (virtual machine) with the real USBPcap driver: installed by
+Tick, one restart, the list without keyboard, mouse and storage, an emulated USB sound device recorded (all of its sound found
+again in the file), unplugged and back. Tested under Wine with a stand-in for USBPcapCMD (`tests/wine-test-usb.sh`): the driver
+missing, no transfers, Tick killed. Untested: Windows' question for administrator rights, Windows 7, 8 and 11, removing the driver, a real instrument.
+
+Tick 0.9.9 (2026-12-26), *rare faults in the listener*: a DLL unloaded by another module could crash a program that called it
+later; a thread stopped inside the listener could make the program hang; a list of buffers taken away during a send could
+crash it; a socket could be asked for its addresses after it was closed. Each has a test (`tests/wine-test-hooksafe.sh`, Wine
+only; untested on Windows and with an instrument).
 
 Tick 0.9.8 (2026-12-24), *closing*: an earlier build of 0.9.8 once did not close within 8 s after a recording. Closing waited
 for the screenshot thread, and that thread, reading the title of the active window, which was Tick's own, waited for the

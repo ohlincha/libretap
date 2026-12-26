@@ -27,6 +27,9 @@ LibreTap window or `LibreTapCLI record` listens on a local socket, so the same c
   serial ports, driver devices (with driver file and maker), USB devices, TCP/UDP endpoints, pipes and I/O modules
   each program holds, with a one-line recommendation of which box to tick. Ask the operator for that file first
   when it is unclear how the instrument is connected.
+  Its box *USB* (Tick 0.10, Windows 7 and later) records one USB device from outside with USBPcap: `usb.pcap` in the session,
+  which every LibreTapCLI command shows among the other events. An instrument on a COM port, also through a USB adapter: *Serial*.
+  A recording can be given as a folder or as a ZIP of it (`show FILE.zip`).
 - **Formats**: [docs/FORMAT.md](docs/FORMAT.md) (sessions: folders of JSON lines and pictures; projects), and
   [docs/PROTOCOL-FORMAT.md](docs/PROTOCOL-FORMAT.md) (protocol descriptions). You can read the files directly.
 

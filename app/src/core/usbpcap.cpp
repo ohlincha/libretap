@@ -1,7 +1,11 @@
 #include "usbpcap.h"
 
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 
@@ -165,9 +169,10 @@ bool scanUsbPcap(const QString& file, UsbPcapResult* out, QString* error) {
     return true;
 }
 
-bool importUsbPcap(const QString& file, SessionWriter* w, const UsbPcapFilter& f, UsbPcapResult* out, QString* error) {
-    std::vector<Packet> packets;
-    if (!load(file, &packets, error)) return false;
+namespace {
+using Sink = std::function<void(double t, const QString& kind, const QJsonObject& fields)>;
+
+void convert(const std::vector<Packet>& packets, const UsbPcapFilter& f, UsbPcapResult* out, const Sink& sink) {
     // first the device table (descriptors may come after a device's first transfers), then the transfers
     UsbDecoder dec;
     std::map<int, bool> hubs;
@@ -200,7 +205,7 @@ bool importUsbPcap(const QString& file, SessionWriter* w, const UsbPcapFilter& f
     auto write = [&](double t, bool control, QJsonObject fields, int key) {
         const QString id = idOf(dec.devices[key]);
         if (!id.isEmpty()) fields.insert(QStringLiteral("dev"), id);
-        w->event(t, control ? QStringLiteral("usb") : QStringLiteral("data"), fields);
+        sink(t, control ? QStringLiteral("usb") : QStringLiteral("data"), fields);
         ++out->written;
     };
     auto flush = [&](int key, int d) {
@@ -241,7 +246,78 @@ bool importUsbPcap(const QString& file, SessionWriter* w, const UsbPcapFilter& f
     }
     out->t0 = packets.front().t;
     out->t1 = packets.back().t;
+}
+}  // namespace
+
+bool importUsbPcap(const QString& file, SessionWriter* w, const UsbPcapFilter& f, UsbPcapResult* out, QString* error) {
+    std::vector<Packet> packets;
+    if (!load(file, &packets, error)) return false;
+    convert(packets, f, out, [&](double t, const QString& kind, const QJsonObject& fields) { w->event(t, kind, fields); });
     return true;
+}
+
+void readTickUsb(const QString& folder, const QJsonObject& source, double started, double ended, std::vector<Event>* events, QString* note) {
+    // the name only: a session never points outside its own folder
+    const QString name = QFileInfo(source.value(QStringLiteral("file")).toString()).fileName();
+    const QString what = QStringLiteral("The USB recording (%1)").arg(name);
+    QFile file(folder + QLatin1Char('/') + name);
+    if (!file.exists()) {
+        *note = what + QStringLiteral(" is missing: no USB transfers are shown.");
+        return;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        *note = what + QStringLiteral(" cannot be read: no USB transfers are shown.");
+        return;
+    }
+    if (file.size() == 0) {
+        *note = what + QStringLiteral(" is empty: no USB transfers were recorded.");
+        return;
+    }
+    PcapReader reader;
+    reader.feed(file.readAll());
+    std::vector<Packet> all = reader.take(), packets;
+    // a PC switched off while writing can leave zeros or half a packet at the end
+    bool damaged = !reader.error.isEmpty();
+    int sound = 0;   // isochronous transfers: sound and pictures, not decoded here
+    for (Packet& p : all) {
+        Urb u;
+        if (parseUrb(p, &u)) {
+            if (u.transfer == 0 && (u.info & 1)) ++sound;
+            packets.push_back(std::move(p));
+        } else damaged = true;
+    }
+    if (packets.empty()) {
+        *note = what + (damaged ? QStringLiteral(" is damaged: no USB transfers are shown.")
+                                : QStringLiteral(" holds no complete packet: no USB transfers are shown."));
+        return;
+    }
+    if (damaged) *note = what + QStringLiteral(" is damaged in places; what could be read is shown.");
+    else if (reader.pending() > 0) *note = what + QStringLiteral(" ends in the middle of a packet; everything before it is shown.");
+    if (sound > 0) {
+        *note += (note->isEmpty() ? what : QStringLiteral(" It")) + QStringLiteral(" has %1 sound or picture transfers (isochronous); they are not shown.").arg(sound);
+    }
+    UsbPcapFilter f;
+    f.all = true;
+    UsbPcapResult r;
+    const double offset = source.value(QStringLiteral("pcap_offset_us")).toDouble() * 1e-6;
+    // Less than 1 s apart at the end: the two clocks drifted, so the offset goes evenly from one to the other. More: the
+    // computer's clock was set while recording, nobody knows when; the start's offset is right until then.
+    double drift = source.value(QStringLiteral("pcap_offset_end_us")).toDouble(offset * 1e6) * 1e-6 - offset;
+    const double from = started - offset, length = ended - started - drift;
+    if (std::abs(drift) >= 1 || started <= 0 || length <= 0) drift = 0;
+    const QString src = source.value(QStringLiteral("id")).toString(), device = source.value(QStringLiteral("device")).toString();
+    convert(packets, f, &r, [&](double t, const QString& kind, const QJsonObject& fields) {
+        Event e;
+        e.t = t + offset + (drift == 0 ? 0 : drift * std::clamp((t - from) / length, 0.0, 1.0));
+        e.kind = kind;
+        e.src = src;
+        e.o = fields;
+        e.o.insert(QStringLiteral("t"), e.t);
+        e.o.insert(QStringLiteral("kind"), kind);
+        e.o.insert(QStringLiteral("src"), src);
+        if (!device.isEmpty() && !fields.contains(QStringLiteral("dev"))) e.o.insert(QStringLiteral("dev"), device);   // no descriptor in the file
+        events->push_back(std::move(e));
+    });
 }
 
 }  // namespace lt

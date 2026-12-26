@@ -12,7 +12,7 @@
 #define PSEP "/"
 #endif
 
-#define TICK_VERSION "0.9.8"
+#define TICK_VERSION "0.10.0"
 #ifdef TICK_SCREEN_ONLY
 #define TICK_NAME    "TickEyes " TICK_VERSION
 #else
@@ -64,6 +64,7 @@ void ev_end(sbuf *b);
 void ev_status(const char *kind, const char *text);    /* kind "status" or "error" */
 /* register a source (JSON object text); rewrites session.json once */
 void session_add_source(const char *id, const char *json_object);
+void session_set_source(const char *id, const char *json);   /* a new entry for one that is there */
 int session_has_source(const char *id);
 int session_write_file(const char *rel, const void *p, u32 n);
 void session_mkdir(const char *rel);

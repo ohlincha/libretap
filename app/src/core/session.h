@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QMutex>
 #include <QString>
+#include <QStringList>
 
 #include <set>
 #include <vector>
@@ -62,6 +63,7 @@ struct Session {
     std::set<QString> turned;      // sources whose lines the analysis found reversed (resolveSides)
     int badLines = 0;              // lines that were not JSON (not counting a cut-off last line)
     bool cutOff = false;           // the last line was incomplete (recorder stopped mid-write) and was ignored
+    QStringList notes;             // what else is missing or cut off (a Tick session's USB recording), one sentence each
 
     static bool isSession(const QString& folder);
     static bool load(const QString& folder, Session* out, QString* error);

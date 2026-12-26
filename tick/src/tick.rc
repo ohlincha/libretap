@@ -5,8 +5,8 @@ IDI_TICK ICON "tick.ico"
 
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,9,8,0
-PRODUCTVERSION 0,9,8,0
+FILEVERSION 0,10,0,0
+PRODUCTVERSION 0,10,0,0
 FILEOS 0x4
 FILETYPE 0x1
 BEGIN
@@ -16,12 +16,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "LibreTap"
       VALUE "FileDescription", "Tick - screen, serial, USB and network recorder for LibreTap"
-      VALUE "FileVersion", "0.9.8"
+      VALUE "FileVersion", "0.10.0"
       VALUE "InternalName", "Tick"
       VALUE "LegalCopyright", "Part of LibreTap"
       VALUE "OriginalFilename", "Tick.exe"
       VALUE "ProductName", "LibreTap"
-      VALUE "ProductVersion", "0.9.8"
+      VALUE "ProductVersion", "0.10.0"
     END
   END
   BLOCK "VarFileInfo"
@@ -53,6 +53,7 @@ BEGIN
   PUSHBUTTON "Start a program...", IDC_STARTPROG, 8, 150, 100, 14
   LTEXT "Recordings go to TickSessions next to Tick.exe.", -1, 8, 174, 244, 20
   PUSHBUTTON "Open sessions folder", IDC_OPENDIR, 8, 196, 100, 14
+  PUSHBUTTON "Remove the USB driver", IDC_USBREMOVE, 152, 196, 100, 14
   LTEXT "", IDC_INFO, 8, 218, 244, 40
   DEFPUSHBUTTON "OK", IDOK, 146, 262, 50, 14
   PUSHBUTTON "Cancel", IDCANCEL, 202, 262, 50, 14
@@ -71,4 +72,17 @@ BEGIN
   PUSHBUTTON "Browse...", IDC_PBROWSE, 64, 184, 50, 14
   PUSHBUTTON "Pick window", IDC_PPICK, 120, 184, 56, 14
   PUSHBUTTON "Cancel", IDCANCEL, 242, 184, 50, 14
+END
+
+IDD_USB DIALOG 0, 0, 300, 170
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Tick - USB"
+FONT 8, "MS Sans Serif"
+BEGIN
+  LTEXT "Which device is the instrument? Not sure: press Unplug test.", IDC_UHEAD, 8, 6, 284, 10
+  LISTBOX IDC_ULIST, 8, 20, 284, 96, LBS_NOTIFY | LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+  LTEXT "Instrument missing here: install its driver first.\nKeyboards, mice, other input devices, storage and hubs are never recorded and not in this list.", -1, 8, 119, 284, 27
+  DEFPUSHBUTTON "Record", IDOK, 8, 148, 50, 14, WS_DISABLED
+  PUSHBUTTON "Unplug test", IDC_UNPLUG, 64, 148, 60, 14
+  PUSHBUTTON "Cancel", IDCANCEL, 242, 148, 50, 14
 END

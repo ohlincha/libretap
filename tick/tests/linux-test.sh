@@ -44,8 +44,8 @@ sleep 1
 export FAKEVENDOR_LOG="$S/vendor.log"
 
 echo "== B: tick run + control socket"
-timeout 60 xvfb-run -a -s "-screen 0 640x480x24" "$T" run --no-tui --until-exit --dir "$S/B" --control "$S/b.sock" -- "$V" "$S/port" 8 300 > "$S/B.log" 2>&1 &
-sleep 1.5
+timeout 60 xvfb-run -a -s "-screen 0 640x480x24" "$T" run --no-tui --until-exit --dir "$S/B" --control "$S/b.sock" -- "$V" "$S/port" 60 300 > "$S/B.log" 2>&1 &
+sleep 6     # a busy computer needs seconds to start the X server
 "$T" ctl --control "$S/b.sock" mark "via ctl"
 "$T" ctl --control "$S/b.sock" sync >/dev/null
 "$T" ctl --control "$S/b.sock" status

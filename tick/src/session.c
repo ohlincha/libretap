@@ -483,6 +483,23 @@ void session_add_source(const char *id, const char *json)
     if (wakeup) kick();
 }
 
+/* a source that is there already gets a new entry */
+void session_set_source(const char *id, const char *json)
+{
+    u32 n = (u32)strlen(json);
+    int i;
+    char *j;
+    lock();
+    for (i = 0; i < nsrc; i++) if (strcmp(srcs[i].id, id) == 0) break;
+    if (i < nsrc && active && (j = rt_alloc(n + 1)) != 0) {
+        memcpy(j, json, n);
+        rt_free(srcs[i].json);
+        srcs[i].json = j;
+        json_dirty = 1;
+    }
+    unlock();
+}
+
 void session_mkdir(const char *rel)
 {
     char path[TICK_PATH];

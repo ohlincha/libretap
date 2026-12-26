@@ -1,5 +1,6 @@
 /* plat_win.c - Windows side of the platform layer (core.h) */
 #include "tick.h"
+#include "syslib.h"
 #include <tlhelp32.h>
 
 void ansi_to_utf8(sbuf *b, const char *s)
@@ -108,7 +109,7 @@ void p_unlock(void) { LeaveCriticalSection(&cs); }
 int p_documents(char *out, u32 cap)
 {
     typedef BOOL (WINAPI *SHGSFP)(HWND, LPSTR, int, BOOL);
-    HMODULE m = LoadLibraryA("shell32.dll");
+    HMODULE m = sys_library("shell32.dll");
     SHGSFP f = m ? (SHGSFP)(void *)GetProcAddress(m, "SHGetSpecialFolderPathA") : 0;
     int ok = 0;
     (void)cap;

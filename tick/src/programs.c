@@ -8,6 +8,7 @@
  * Windows NT/2000 and later, listened to without restarting. */
 #include "tick.h"
 #include "resource.h"
+#include "syslib.h"
 #include "lnk.h"
 #include <commdlg.h>
 #include <tlhelp32.h>
@@ -109,7 +110,7 @@ static void process_path(DWORD pid, char *out)
         if (out[0]) return;
     }
     if (!g_win9x) {
-        HMODULE ps = LoadLibraryA("psapi.dll");
+        HMODULE ps = sys_library("psapi.dll");
         GMFNE g = ps ? (GMFNE)(void *)GetProcAddress(ps, "GetModuleFileNameExA") : 0;
         if (g && (h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid))) {
             if (!g(h, 0, out, MAX_PATH)) out[0] = 0;
@@ -247,7 +248,7 @@ static void scan(const char *dir, const char *label, int depth)
 static int folder(int csidl, char *out)
 {
     typedef BOOL (WINAPI *SGSFP)(HWND, LPSTR, int, BOOL);
-    HMODULE sh = LoadLibraryA("shell32.dll");
+    HMODULE sh = sys_library("shell32.dll");
     SGSFP f = sh ? (SGSFP)(void *)GetProcAddress(sh, "SHGetSpecialFolderPathA") : 0;
     int ok = f && f(0, out, csidl, FALSE) && out[0];
     if (sh) FreeLibrary(sh);
@@ -330,7 +331,7 @@ static void scan_uninstall(HKEY root, REGSAM view)
 
 static void scan_installed(void)
 {
-    HMODULE a = LoadLibraryA("advapi32.dll");
+    HMODULE a = sys_library("advapi32.dll");
     if (!a) return;
     r_open = (ROK)(void *)GetProcAddress(a, "RegOpenKeyExA");
     r_enum = (REK)(void *)GetProcAddress(a, "RegEnumKeyExA");
@@ -779,7 +780,7 @@ static DF dfinish;
 
 void programs_accept_drops(HWND w)
 {
-    HMODULE sh = LoadLibraryA("shell32.dll");
+    HMODULE sh = sys_library("shell32.dll");
     DAF daf = sh ? (DAF)(void *)GetProcAddress(sh, "DragAcceptFiles") : 0;
     dqf = sh ? (DQF)(void *)GetProcAddress(sh, "DragQueryFileA") : 0;
     dfinish = sh ? (DF)(void *)GetProcAddress(sh, "DragFinish") : 0;

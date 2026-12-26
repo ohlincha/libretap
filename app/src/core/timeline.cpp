@@ -83,7 +83,8 @@ RowText describe(const Project& p, const TItem& i) {
         } else if (src.value(QStringLiteral("kind")).toString() == QLatin1String("usb-pico") ||
                    src.value(QStringLiteral("kind")).toString() == QLatin1String("usbpcap")) {
             r.dir = dir == QLatin1String("out") ? 0 : 1;
-            r.who = (r.dir == 0 ? QStringLiteral("PC → Instrument") : QStringLiteral("Instrument → PC")) +
+            const QString device = src.value(QStringLiteral("name")).toString(QStringLiteral("Instrument"));   // Tick: the device's name
+            r.who = (r.dir == 0 ? QStringLiteral("PC → ") + device : device + QStringLiteral(" → PC")) +
                     QStringLiteral(" (USB ep %1)").arg(e.o.value(QStringLiteral("ep")).toInt());
         } else {
             QString label = src.value(QStringLiteral("port")).toString();     // Tick 0.9.3: "COM1", "unknown (handle 0x1C4)"
@@ -123,7 +124,8 @@ RowText describe(const Project& p, const TItem& i) {
         r.text = e.src + QStringLiteral(" ") + e.str("code");
         r.hex = e.str("in");
     } else if (e.kind == QLatin1String("usb")) {
-        r.who = QStringLiteral("USB");
+        const QString device = s.source(e.src).value(QStringLiteral("name")).toString();
+        r.who = device.isEmpty() ? QStringLiteral("USB") : QStringLiteral("USB control (%1)").arg(device);
         r.text = e.str("what");
         r.hex = hexView(e.bytes());
     } else if (e.kind == QLatin1String("logic")) {

@@ -1,5 +1,5 @@
 /* tickctl.exe - test helper: drives a running Tick like an operator would.
- *   tickctl start|stop|mark [note]|sync|close|advanced|find serial,usb,net,card|findout
+ *   tickctl start|stop|mark [note]|sync|close|removeusb|find serial,usb,net,card|findout
  * "close" also answers Tick's "Stop recording and close Tick?" with Yes.
  * No C runtime (like Tick), so it runs on Windows 95/98/2000/XP SP1 as well; a test tool, not shipped. */
 #include <windows.h>
@@ -109,6 +109,11 @@ static int ctl_main(int argc, char **argv)
             printf("chosen [%d], details: %s\n", pick, det);
             PostMessageA(d, WM_COMMAND, IDOK, 0);
         } else PostMessageA(d, WM_COMMAND, IDCANCEL, 0);
+    } else if (!strcmp(argv[1], "removeusb")) {  /* Settings, "Remove the USB driver" */
+        HWND d;
+        PostMessageA(w, WM_COMMAND, MAKEWPARAM(IDC_ADV, BN_CLICKED), (LPARAM)GetDlgItem(w, IDC_ADV));
+        if (!(d = wait_dialog("Tick - Settings"))) { printf("no Settings dialog\n"); return 1; }
+        PostMessageA(d, WM_COMMAND, 1032, (LPARAM)GetDlgItem(d, 1032));
     } else if (!strcmp(argv[1], "answer")) {      /* answer Tick's next question: yes|no|ok|cancel */
         HWND d = wait_dialog("Tick");
         char text[1000] = "";
@@ -120,6 +125,28 @@ static int ctl_main(int argc, char **argv)
         printf("question: %s\n", text);
         PostMessageA(d, WM_COMMAND, !strcmp(argv[2], "yes") ? IDYES : !strcmp(argv[2], "no") ? IDNO :
                                     !strcmp(argv[2], "ok") ? IDOK : IDCANCEL, 0);
+    } else if (!strcmp(argv[1], "usb")) {   /* the USB list: print it, choose the entry with TEXT, press Record */
+        HWND d = 0, l;
+        char t[300];
+        int i, n;
+        for (i = 0; i < 100 && !(d = FindWindowA(0, "Tick - USB")); i++) Sleep(100);
+        if (!d) { printf("no USB list\n"); return 1; }
+        Sleep(300);
+        l = GetDlgItem(d, 1030);
+        n = (int)SendMessageA(l, LB_GETCOUNT, 0, 0);
+        for (i = 0; i < n; i++) {
+            WCHAR w[300] = {0};
+            SendMessageW(l, LB_GETTEXT, (WPARAM)i, (LPARAM)w);
+            WideCharToMultiByte(CP_ACP, 0, w, -1, t, sizeof t, 0, 0);
+            printf("%s\n", t);
+            if (argc > 2 && strstr(t, argv[2])) {
+                SendMessageA(l, LB_SETCURSEL, (WPARAM)i, 0);
+                SendMessageA(d, WM_COMMAND, MAKEWPARAM(1030, LBN_SELCHANGE), (LPARAM)l);
+                PostMessageA(d, WM_COMMAND, IDOK, 0);
+                return 0;
+            }
+        }
+        PostMessageA(d, WM_COMMAND, IDCANCEL, 0);
     } else if (!strcmp(argv[1], "activate")) {    /* bring a window to the front (by title) */
         HWND t = FindWindowA(0, argv[2]);
         if (!t) { printf("window %s not found\n", argv[2]); return 1; }

@@ -40,6 +40,7 @@ u32 listener_live(char *out, u32 cap) { if (cap) out[0] = 0; return 0; }
 #include "recev.h"
 #include "live.h"
 #include "conn.h"
+#include "syslib.h"
 
 static CRITICAL_SECTION lcs;
 static int lcs_ready;
@@ -235,7 +236,7 @@ static int serialcomm_name(const char *dev, char *com, u32 cap)
     char v[32];
     DWORD type = 0, n = sizeof v - 1;
     int ok = 0;
-    if (!dev[0] || !(adv = LoadLibraryA("advapi32.dll"))) return 0;
+    if (!dev[0] || !(adv = sys_library("advapi32.dll"))) return 0;
     ro = (REGOPENA)(void *)GetProcAddress(adv, "RegOpenKeyExA");
     rq = (REGQUERYA)(void *)GetProcAddress(adv, "RegQueryValueExA");
     rc_ = (REGCLOSE)(void *)GetProcAddress(adv, "RegCloseKey");
@@ -677,6 +678,8 @@ static DWORD WINAPI reader(LPVOID arg)
         lock();
         tail = ring ? ring->tail : 0;
         more = drain(w == WAIT_OBJECT_0 || stop_reader ? 0xffffffffu : 1u << 20);
+        if (w == WAIT_OBJECT_0)             /* a thread was ended inside a record: what came after it still counts */
+            while (ring && ring->tail != ring->reserve) { ring_skip(ring); drain(0xffffffffu); }
         {
             char line[100];
             int k;

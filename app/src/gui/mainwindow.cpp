@@ -45,6 +45,7 @@
 #include "core/match.h"
 #include "core/tickbundle.h"
 #include "core/util.h"
+#include "core/zipfile.h"
 #include "splash.h"
 #include "analysisviews.h"
 #include "logicview.h"
@@ -179,6 +180,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (!d.isEmpty()) openRecording(d);
     });
     connect(openBtn, &QPushButton::clicked, openAct, &QAction::trigger);
+    auto* zipAct = new QAction(QStringLiteral("Open recording from a &ZIP file…"), this);
+    connect(zipAct, &QAction::triggered, this, [this] {
+        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Open a recording from a ZIP file"), QDir::homePath(), QStringLiteral("ZIP files (*.zip)"));
+        if (!f.isEmpty()) openRecording(f);
+    });
     addAction(openAct);
     auto* mainMenu = new QMenu(this);
     menuBtn->setMenu(mainMenu);
@@ -192,6 +198,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 #endif
     file->addAction(QStringLiteral("&New recording"), QKeySequence::New, this, &MainWindow::showRecordPage);
     file->addAction(openAct);
+    file->addAction(zipAct);
     file->addAction(QStringLiteral("Add &Tick session…"), this, &MainWindow::addTickDialog);
     file->addAction(QStringLiteral("Copy Tick to a &USB stick…"), this, &MainWindow::copyTickDialog);
     file->addSeparator();
@@ -1235,7 +1242,8 @@ void MainWindow::showLogicPage() {
 bool MainWindow::openRecording(const QString& path) {
     Project p;
     QString err;
-    if (!Project::load(path, &p, &err)) {
+    const QString folder = path.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive) && QFileInfo(path).isFile() ? openZip(path, workspaceDir(), &err) : path;
+    if (folder.isEmpty() || !Project::load(folder, &p, &err)) {
         QMessageBox::warning(this, QStringLiteral("Open recording"), err);
         return false;
     }
@@ -1262,6 +1270,7 @@ void MainWindow::reloadTimeline(double keep) {
                     .arg(s.session.count(QStringLiteral("mark")))
                     .arg(s.session.count(QStringLiteral("frame")))
                     .arg(clock);
+        for (const QString& n : s.session.notes) info << n.toHtmlEscaped();
     }
     for (const QString& n : project_.sideNotes) info << n.toHtmlEscaped();
     tlInfo_->setText(info.join(QStringLiteral("<br>")));

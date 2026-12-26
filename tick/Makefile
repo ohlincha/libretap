@@ -28,7 +28,7 @@ LDFLAGS := -nostdlib -mwindows -Wl,-e,_TickMain@0 $(OSVER) -Wl,--disable-dynamic
 LIBS := -lkernel32 -luser32 -lgdi32 -lcomdlg32
 DLLFLAGS := -shared -nostdlib -Wl,-e,_DllMain@12 -Wl,--kill-at $(OSVER) -s
 
-SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c src/conn.c
+SRC := src/tick.c src/capture.c src/session.c src/plat_win.c src/clock.c src/launch.c src/finder.c src/findscan.c src/survey.c src/surveyui.c src/programs.c src/lnk.c src/recev.c src/png.c src/diff.c src/ring.c src/rt.c src/live.c src/conn.c src/usbcap.c
 OBJ := $(SRC:src/%.c=$(B)/%.o) $(B)/tick.res.o $(B)/hook.res.o
 SOBJ := $(SRC:src/%.c=$(B)/screen/%.o) $(B)/screen/tick.res.o
 CFLAGS64 := -O2 -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe \
@@ -81,6 +81,16 @@ check: $(B)/Tick.exe test
 	OBJDUMP=$(OBJDUMP) OBJDUMP64=$(subst i686-,x86_64-,$(OBJDUMP)) sh tools/check-frames.sh $(B)/Tick.exe \
 	    $(B)/TickEyes.exe $(B)/TickHook.dll $(B)/TickHook64.dll $(B)/TickHelper64.exe
 
+# dist/Tick-VERSION-Windows.zip as released, with the official USBPcap installer, its licences and the link to its source
+# (downloaded, SHA-256 checked, never in the repository).  Into a new folder only: ZIPDIR=... for another one
+ZIPDIR = dist
+windows-zip: all
+	mkdir -p $(ZIPDIR) && mkdir $(ZIPDIR)/Tick
+	cp $(B)/Tick.exe $(B)/TickEyes.exe README.md SAFETY.md $(ZIPDIR)/Tick/
+	sh tools/fetch-usbpcap.sh $(ZIPDIR)/Tick
+	cd $(ZIPDIR)/Tick && sha256sum -- *.* > SHA256SUMS && cat SHA256SUMS
+	cd $(ZIPDIR) && zip -qr "Tick-$$(sed -n 's/.*TICK_VERSION *"\([^"]*\)".*/\1/p' $(CURDIR)/src/core.h)-Windows.zip" Tick
+
 test: | $(B)
 	gcc -O1 -g -Wall -Wextra -fsanitize=address,undefined -o $(B)/test_shortcuts tests/test_shortcuts.c src/lnk.c src/rt.c src/posix/desktop.c
 	rm -rf $(B)/shortcuts && mkdir -p $(B)/shortcuts && $(B)/test_shortcuts $(B)/shortcuts
@@ -94,12 +104,18 @@ slow-stick: $(OBJ)
 	$(CC) $(CFLAGS) -DTICK_TEST_SLOW_FLUSH=2000 -c -o $(B)/slow_plat.o src/plat_win.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $(B)/Tick-slow.exe $(filter-out $(B)/plat_win.o,$(OBJ)) $(B)/slow_plat.o $(LIBS)
 
+# Tick for tests/wine-test-usb.sh: what Windows says about the devices comes from usbtree.txt (never shipped)
+usb-test: $(OBJ) tests/fakeusbpcapcmd.c
+	$(CC) $(CFLAGS) -DTICK_TEST_USB -c -o $(B)/usbtest.o src/usbcap.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $(B)/Tick-usbtest.exe $(filter-out $(B)/usbcap.o,$(OBJ)) $(B)/usbtest.o $(LIBS)
+	$(CC) -O2 -o $(B)/fakeusbpcapcmd.exe tests/fakeusbpcapcmd.c
+
 clean:
 	rm -rf $(B)
 
 # test helpers for Wine runs (use the normal mingw C runtime; not shipped)
 tools-test: $(B)/tickctl.exe $(B)/fakevendor.exe $(B)/fakevendor64.exe $(B)/fakedevices.exe $(B)/fakedevices64.exe \
-            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/fakesocket.exe $(B)/fakesocket64.exe $(B)/nput.exe $(B)/mklink.exe $(B)/lnkdump.exe \
+            $(B)/fakewinvendor.exe $(B)/fakewinvendor64.exe $(B)/fakesocket.exe $(B)/fakesocket64.exe $(B)/hooksafe.exe $(B)/hooksafe64.exe $(B)/nput.exe $(B)/mklink.exe $(B)/lnkdump.exe \
             $(B)/findtest.exe $(B)/findtest64.exe $(B)/findtest-stall.exe $(B)/stuckprobe.exe \
             $(B)/fakecard.exe $(B)/fakecard64.exe $(B)/tlsclient.exe $(B)/tlsclient-dyn.exe
 $(B)/libssleay32.a: tests/ssleay32.def | $(B)
@@ -120,6 +136,15 @@ $(B)/findtest.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
 	$(CC) -O2 -march=i486 $(OSVER) -o $@ tests/findtest.c src/findscan.c
 $(B)/findtest64.exe: tests/findtest.c src/findscan.c src/findscan.h | $(B)
 	$(CC64) -O2 -o $@ tests/findtest.c src/findscan.c
+# each with its hooksafe-end.dll, in a folder of its own (32 and 64 bit)
+$(B)/hooksafe.exe: tests/hooksafe.c src/ring.c src/ring.h | $(B)
+	mkdir -p $(B)/hs32
+	$(CC) -O2 -march=i486 -Wno-unused-parameter -mconsole -o $@ tests/hooksafe.c src/ring.c -lws2_32
+	$(CC) -O2 -march=i486 -DEND_DLL -shared -o $(B)/hs32/hooksafe-end.dll tests/hooksafe.c -lws2_32
+$(B)/hooksafe64.exe: tests/hooksafe.c src/ring.c src/ring.h | $(B)
+	mkdir -p $(B)/hs64
+	$(CC64) -O2 -Wno-unused-parameter -mconsole -o $@ tests/hooksafe.c src/ring.c -lws2_32
+	$(CC64) -O2 -DEND_DLL -shared -o $(B)/hs64/hooksafe-end.dll tests/hooksafe.c -lws2_32
 $(B)/fakesocket.exe: tests/fakesocket.c | $(B)
 	$(CC) -O2 -march=i486 -mconsole $(OSVER) -o $@ $< -lws2_32
 $(B)/fakesocket64.exe: tests/fakesocket.c | $(B)
@@ -197,4 +222,4 @@ $(B)/demo/DemoInstrument.exe: demo/instrument.c demo/rt_demo.c demo/demo_common.
 demo-check: demo $(B)/tickctl.exe
 	sh tools/check-demo-imports.sh $(OBJDUMP) $(B)/demo/DemoMeter.exe $(B)/demo/DemoInstrument.exe $(B)/tickctl.exe
 
-.PHONY: demo demo-check all check test clean tools-test linux linux-check test-usb linux-tools-test
+.PHONY: windows-zip demo demo-check all check test clean tools-test linux linux-check test-usb linux-tools-test
